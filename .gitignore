@@ -25,6 +25,8 @@ data/
 .env.*
 # The filled-in Canarytokens links, wherever a copy ends up. The empty canarytokens.example.toml is committed.
 canarytokens.toml
+# A saved alert email names the token of a link and the address it was opened from.
+*.eml
 
 # Local tools
 .ink/

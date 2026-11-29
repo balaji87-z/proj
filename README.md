@@ -53,7 +53,7 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 | `src/canarychat/adapters/` | The web, Telegram and extension adapters |
 | `src/canarychat/adapters/sites/` | One small file per website |
 | `tests/` | pytest tests |
-| `data/` | The bait database, the file with the Canarytokens links, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
+| `data/` | The bait database, the file with the Canarytokens links, the saved alert emails, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
 
 Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
 
@@ -71,6 +71,7 @@ uv run python -m canarychat.reports  # writes the private experiment report to d
 uv run python -m canarychat.canarytokens init   # writes the empty private file data/canarytokens.toml (CANARYTOKENS-SETUP.md)
 uv run python -m canarychat.canarytokens check  # says what is missing or wrong in that file; uses no internet
 uv run python -m canarychat.canarytokens store  # stores its seven links as bait; sends nothing
+uv run python -m canarychat.canarytokens self-test FILE  # records the saved alert email of the self-test; refuses any other alert
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
 

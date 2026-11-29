@@ -1,7 +1,7 @@
 # Canarytokens setup for release 1
 
 Last updated 2026-11-29. This is the setup for steps 1 and 2 of release 1 in [ROADMAP.md](ROADMAP.md).
-Status: prepared, not carried out. No link has been made, no bait has been sent and no website has been contacted.
+Status: prepared, not carried out. No link has been made, no bait has been sent and no website has been contacted. Every step below has a command, the recording of the self-test alert included.
 
 ## 1. What is set up
 
@@ -77,11 +77,29 @@ No command here uses the internet. Only you do, in steps 2 and 5, and only with 
 
    It stores the control link first and the self-test link last, and prints the time by which the self-test link must be opened. Running it again changes nothing.
 
-5. Self-test (step 2 of release 1). Before the time that step 4 printed, open the self-test link once, in a private browser window, and close the window. Wait for the alert email with the memo `cc-r1-self-test`.
+5. Self-test (step 2 of release 1):
 
-   - The email arrived: the alarm path works. Keep the email unchanged; it is the raw record of the event.
+   1. Before the time that step 4 printed, open the self-test link once, in a private browser window, and close the window.
+   2. Wait for the alert email with the memo `cc-r1-self-test`.
+   3. Save that email as a file in `data/alerts/`, which is never committed. Save the whole message, not a screenshot. In Gmail that is "Download message" in the menu of the message; in Apple Mail it is File, Save As, with the format "Raw Message Source". The names in your mail program may differ. If it cannot save a message, copy the whole text of the alert into a plain text file. Do not change anything in it.
+   4. Make the file private and record it:
+
+      ```
+      mkdir -p data/alerts
+      chmod 600 data/alerts/self-test.eml
+      uv run python -m canarychat.canarytokens self-test data/alerts/self-test.eml
+      ```
+
+   The command reads the token in the alert and finds the stored link that holds it. It records the alert only if that link is the stored self-test bait, the setup file holds the same link as its self-test entry, the reminder in the alert is the memo of that entry, and the time is not before the link was stored. It uses no internet and prints no token, link or address. When all is well it ends with:
+
+   ```
+   Receiver self-test of 2026-12-03: passed. Keep the saved email; it is the raw record.
+   ```
+
+   - Passed: the alarm path works, and the private report shows the self-test of that day as passed. The saved email is kept inside the event as its raw record.
+   - Given the same email again, in the same or another saved form, the command adds nothing and says so.
    - No email after 45 minutes: look in the spam folder, then at the management page of the token. Do not go on to send bait: an alarm that does not arrive means real alarms would be lost too.
-   - Too late: make a new self-test link, put it in the file in place of the old one, and run `store` again.
+   - The link was opened too late: the alert is recorded, because something did open the link, but it does not count as the self-test. Make a new self-test link, put it in the file in place of the old one, run `store` again and open it in time.
 
 6. The control link needs nothing from you, ever. If an email with the memo `cc-r1-control` arrives, stop and do not send or publish anything (EVIDENCE-RULES.md section 4, check 2).
 
@@ -99,6 +117,21 @@ No command here uses the internet. Only you do, in steps 2 and 5, and only with 
 | It has the same link as another entry | One link was pasted twice. The words around the token do not make a link different |
 | It has the same memo as another entry | Give every entry its own memo |
 
+The self-test command refuses an alert, and records nothing, in these cases:
+
+| The command says | What it means |
+| --- | --- |
+| Other users of this computer can read the file | Run the `chmod 600` it prints |
+| Unknown alert | The token in the alert belongs to no link in the database. It is another token's alert, or `store` was not run |
+| This alert is for the CONTROL link | The control link was opened. Keep the email and stop: send and publish nothing (step 6) |
+| This alert is for a website link | Keep the email. Recording such an alert is not built yet |
+| The setup file does not hold this link as its self-test link | The file was changed after `store`. The alert of a replaced link cannot be checked |
+| The reminder is not the memo of the self-test entry | The alert and the file disagree about which link this is. Do not record it |
+| The alert is from before this self-test link was stored | The link was opened before step 4. Make a new self-test link and start again from step 4 |
+| The alert gives no, or more than one, Canarytoken ID, reminder, date or time | The file is not one whole alert. Save the message again |
+
+The command cannot prove that an email came from Canarytokens. It trusts the saved file, so save the message as it arrived and never type one by hand.
+
 ## 6. If something goes wrong
 
 | What happened | What to do |
@@ -111,4 +144,5 @@ No command here uses the internet. Only you do, in steps 2 and 5, and only with 
 ## 7. Not built yet
 
 - Sending the website links (step 3 of release 1). The runner cannot put bait into a message yet.
-- Recording the self-test alert email in the database, and fetching alerts from Canarytokens. Until then the private report shows the self-test of that day as waiting and, after 45 minutes, as failed, even when the email arrived. The email is the proof.
+- Recording an alert for the control link or for a website link. The self-test command refuses both and says which of the two it is.
+- Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand.

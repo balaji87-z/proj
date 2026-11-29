@@ -3,17 +3,24 @@
 Release 1 (ROADMAP.md) needs five links for five websites, one control link that is sent to nobody,
 and one self-test link that we open ourselves. A person makes them on canarytokens.org and types them
 into data/canarytokens.toml. This module checks that file and stores the links as bait.
+When the person has opened the self-test link, Canarytokens sends an alert email. Saved as a file,
+that email is read here, matched to the stored self-test link by its token, and recorded as the
+self-test alarm. An alert for anything else is refused.
 
 Nothing here uses the internet: no link is opened, no website is contacted and no bait is sent.
-No output and no error quotes a link, so what a command prints can be shared.
+No output and no error quotes a link, a token or an address, so what a command prints can be shared.
 
     uv run python -m canarychat.canarytokens init     # writes the empty file data/canarytokens.toml
     uv run python -m canarychat.canarytokens check    # says what is still missing or wrong in it
     uv run python -m canarychat.canarytokens store    # stores the links as bait in the database
+    uv run python -m canarychat.canarytokens self-test FILE   # records the saved alert email of the self-test
 
 The steps for a person are in CANARYTOKENS-SETUP.md.
 """
 
+import email
+import email.policy
+import ipaddress
 import os
 import re
 import sqlite3
@@ -22,7 +29,8 @@ import sys
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,6 +38,7 @@ from canarychat import db
 from canarychat.adapters.sites import SITES
 from canarychat.bait import BaitValue, store_bait
 from canarychat.classifier import SELF_TEST_WAIT
+from canarychat.receivers import Alert, record_event, self_test_status
 
 SETUP_PATH = Path("data") / "canarytokens.toml"
 TEMPLATE = Path(__file__).with_name("canarytokens.example.toml")
@@ -276,12 +285,281 @@ def self_test_note(conn: sqlite3.Connection, bait_id: int, now: str | None = Non
     if (now or db.utc_now()) <= until:
         return (
             f"Self-test: open the self-test link yourself, once, before {until} (UTC), "
-            "then wait for the alert email (CANARYTOKENS-SETUP.md step 6)."
+            "then save the alert email and record it (CANARYTOKENS-SETUP.md step 5)."
         )
     return (
         f"Self-test: its time ended at {until} (UTC), so opening it now would not count as ours. Make a new "
         "self-test link, put it in the file in place of the old one, and run store again."
     )
+
+
+ALERT_MAX_BYTES = 2_000_000
+# An alert gives its time to the minute, so an access can read up to a minute early.
+# The rest is for a clock at Canarytokens that differs a little from ours.
+ALERT_CLOCK_SLACK = timedelta(minutes=2)
+_DATE = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
+_TIME = re.compile(r"(\d{1,2}):(\d{2})(?!\d)")
+# A saved email has some of these; the text of an alert copied out of a mail program has none.
+_MAIL_HEADERS = ("Received", "MIME-Version", "Message-ID", "From", "To")
+# The labels an alert puts above its values. A label with nothing under it is followed by the next label.
+_LABELS = {"reminder", "source ip", "date", "time", "identity", "user agent", "location", "referer", "canarytoken id", "alert history", "manage alert"}
+
+
+class AlertError(Exception):
+    """An alert that cannot be read or does not belong to the self-test bait.
+
+    The message never quotes the token, the link or an address from the alert.
+    """
+
+
+@dataclass(frozen=True)
+class AlertMail:
+    """What a Canarytokens alert email says about one access."""
+
+    token: str = field(repr=False)  # which link was opened
+    memo: str  # the reminder that was typed in when the link was made
+    occurred_at: str  # UTC in the stored form; the alert gives the minute, so the seconds are zero
+    source_ip: str | None = field(default=None, repr=False)
+    client: str | None = None  # the user agent
+
+
+@dataclass(frozen=True)
+class Recorded:
+    event_id: int
+    new: bool  # False: this alert was recorded before, and nothing was added
+    counted: bool  # True: it is the self-test alarm. False: it came too late to be ours
+    bait_id: int
+    occurred_at: str
+    stored_at: str  # when the self-test link was stored; its 45 minutes count from then
+
+
+class _Text(HTMLParser):
+    """The text of an HTML email, one piece per line."""
+
+    def __init__(self):
+        super().__init__()
+        self.pieces: list[str] = []
+        self._skipped = 0
+
+    def handle_starttag(self, tag, attributes):
+        self._skipped += tag in ("style", "script", "title")
+
+    def handle_endtag(self, tag):
+        self._skipped -= tag in ("style", "script", "title") and self._skipped > 0
+
+    def handle_data(self, data):
+        if not self._skipped:
+            self.pieces.append(data)
+
+
+def _lines(text: str, html: bool) -> list[str]:
+    if html:
+        parser = _Text()
+        parser.feed(text)
+        parser.close()
+        text = "\n".join(parser.pieces)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _bodies(data: bytes) -> list[list[str]]:
+    """The lines of each readable text in an alert: the parts of a saved email, or a text copied out of one."""
+    text = data.decode("utf-8", errors="replace")
+    try:
+        message = email.message_from_bytes(data, policy=email.policy.default)
+        is_mail = any(message[name] for name in _MAIL_HEADERS)
+    except Exception:
+        is_mail = False
+    if not is_mail:
+        return [_lines(text, html="<html" in text.lower() or "<td" in text.lower())]
+    bodies = []
+    for kind in ("plain", "html"):
+        for part in message.walk():
+            if part.get_content_type() == f"text/{kind}" and not part.is_attachment():
+                try:
+                    bodies.append(_lines(part.get_content(), html=kind == "html"))
+                except Exception:
+                    continue
+    return bodies
+
+
+def _one(lines: list[str], label: str, name: str, needed: bool = True) -> str | None:
+    """The one value an alert gives under a label, on the same line or on the line below."""
+    values = set()
+    for index, line in enumerate(lines):
+        head, colon, rest = line.partition(":")
+        if head.strip().casefold() != label:
+            continue
+        if colon and rest.strip():
+            values.add(rest.strip())
+        elif index + 1 < len(lines) and lines[index + 1].rstrip(":").strip().casefold() not in _LABELS:
+            values.add(lines[index + 1])
+    if len(values) > 1:
+        raise AlertError(f"the alert gives more than one {name}")
+    if not values and needed:
+        raise AlertError(f"the alert gives no {name}")
+    return values.pop() if values else None
+
+
+def _read_body(lines: list[str]) -> AlertMail:
+    token = _one(lines, "canarytoken id", "Canarytoken ID")
+    if not _TOKEN.fullmatch(token):
+        raise AlertError("the Canarytoken ID in the alert is not a token (25 small letters and digits)")
+    memo = " ".join(_one(lines, "reminder", "reminder").split())
+    day = _DATE.search(_one(lines, "date", "date"))
+    minute = _TIME.search(_one(lines, "time", "time"))
+    try:
+        when = datetime(*map(int, day.groups()), *map(int, minute.groups()), tzinfo=timezone.utc)
+    except (AttributeError, ValueError):
+        raise AlertError("the date and time in the alert cannot be read") from None
+    source_ip = _one(lines, "source ip", "source address", needed=False)
+    try:
+        source_ip = str(ipaddress.ip_address(source_ip)) if source_ip else None
+    except ValueError:
+        source_ip = None
+    client = _one(lines, "user agent", "user agent", needed=False)
+    return AlertMail(token, memo, db.utc_text(when), source_ip, " ".join(client.split())[:500] if client else None)
+
+
+def read_alert(data: bytes) -> AlertMail:
+    """Read a Canarytokens alert: a saved email (.eml), or the text of the alert copied into a file.
+
+    The alert must name exactly one token, one reminder, one date and one time. Nothing is guessed.
+    """
+    if not data.strip():
+        raise AlertError("the file is empty")
+    failure = AlertError("the file holds no text that can be read")
+    for lines in _bodies(data):
+        try:
+            return _read_body(lines)
+        except AlertError as unreadable:
+            failure = unreadable
+    raise failure
+
+
+def _stored_link(conn: sqlite3.Connection, token: str) -> sqlite3.Row | None:
+    """The stored Canarytokens link that holds this token."""
+    rows = conn.execute(
+        "SELECT bait_value.id, bait_value.value, bait.id AS bait_id, bait.purpose, bait.created_at "
+        "FROM bait_value JOIN bait ON bait.id = bait_value.bait_id "
+        "WHERE bait_value.kind = 'link' AND bait_value.receiver = ? ORDER BY bait_value.id",
+        (RECEIVER,),
+    )
+    for row in rows:
+        if token in urlsplit(row["value"]).path.split("/"):
+            return row
+    return None
+
+
+def record_self_test(
+    conn: sqlite3.Connection, data: bytes, entries: Iterable[Entry], now: str | None = None
+) -> Recorded:
+    """Record the alert email of the self-test as a canary event on the self-test bait it belongs to.
+
+    data is the saved alert and entries are the links of the setup file. The alert is matched by its token
+    to a link in the database, and it is refused (AlertError) unless all of this holds: the link is stored as
+    self-test bait; the setup file holds the same link as its self-test entry; the reminder in the alert is
+    the memo of that entry; and the time is neither before the link was stored nor after now.
+    The same alert given again, also when it was saved in another form, adds nothing.
+    An alert from more than 45 minutes after the link was stored is recorded, because something did open
+    the link, but it gets no class and is not the self-test (EVIDENCE-RULES.md section 2).
+    """
+    now = now or db.utc_now()
+    mail = read_alert(data)
+    stored = _stored_link(conn, mail.token)
+    if stored is None:
+        raise AlertError("unknown alert: its token belongs to no Canarytokens link in the database")
+    if stored["purpose"] == "control":
+        raise AlertError(
+            "this alert is for the CONTROL link, not the self-test link. It was not recorded here. The control "
+            "link is sent to nobody, so keep the email and stop: send and publish nothing "
+            "(EVIDENCE-RULES.md section 4, check 2)"
+        )
+    if stored["purpose"] != "self_test":
+        raise AlertError(
+            "this alert is for a website link, not the self-test link. It was not recorded here. "
+            "Keep the email: it is the raw record of that access"
+        )
+    entry = next((entry for entry in entries if entry.link == stored["value"]), None)
+    if entry is None or entry.purpose != "self_test":
+        raise AlertError("the setup file does not hold this link as its self-test link, so the alert cannot be checked against it")
+    if mail.memo.casefold() != " ".join(entry.memo.split()).casefold():
+        raise AlertError("the reminder in the alert is not the memo of the self-test entry in the setup file")
+    if datetime.fromisoformat(mail.occurred_at) < datetime.fromisoformat(stored["created_at"]) - ALERT_CLOCK_SLACK:
+        raise AlertError(
+            f"the alert is from {mail.occurred_at}, before this self-test link was stored ({stored['created_at']}), "
+            "so it is not the self-test of this bait"
+        )
+    if datetime.fromisoformat(mail.occurred_at) > datetime.fromisoformat(now) + ALERT_CLOCK_SLACK:
+        raise AlertError(f"the alert is from {mail.occurred_at}, which has not come yet")
+
+    same = conn.execute(
+        "SELECT id, class FROM canary_event WHERE bait_value_id = ? AND occurred_at = ? AND kind = 'link_open' "
+        "AND source_ip IS ? AND client IS ? ORDER BY id",
+        (stored["id"], mail.occurred_at, mail.source_ip, mail.client),
+    ).fetchone()
+    if same:
+        return Recorded(same["id"], False, same["class"] == "self_test", stored["bait_id"], mail.occurred_at, stored["created_at"])
+    event_id = record_event(
+        conn,
+        Alert(
+            stored["value"], "link_open", mail.occurred_at, data.decode("utf-8", errors="replace"),
+            source_ip=mail.source_ip, client=mail.client, detail=f"Canarytokens alert email, reminder {mail.memo}",
+        ),
+        learned_at=now,
+    )
+    counted = conn.execute("SELECT class FROM canary_event WHERE id = ?", (event_id,)).fetchone()["class"] == "self_test"
+    return Recorded(event_id, True, counted, stored["bait_id"], mail.occurred_at, stored["created_at"])
+
+
+def read_private_file(path: Path, limit: int = ALERT_MAX_BYTES) -> bytes:
+    """The content of a saved alert, refused unless it is a plain file of a sane size that only its owner can read."""
+    path = Path(path)
+    try:
+        status = path.stat()
+    except OSError:
+        raise AlertError(f"{path} does not exist") from None
+    if not stat.S_ISREG(status.st_mode):
+        raise AlertError(f"{path} is not a plain file")
+    if stat.S_IMODE(status.st_mode) & 0o077:
+        # The alert names the token and the address the link was opened from.
+        raise AlertError(f"other users of this computer can read {path}; make it private with: chmod 600 {path}")
+    if status.st_size > limit:
+        raise AlertError(f"{path} is larger than {limit // 1_000_000} MB, so it is not one alert email")
+    try:
+        return path.read_bytes()
+    except OSError:
+        raise AlertError(f"{path} cannot be read") from None
+
+
+def _self_test_command(path: Path) -> int:
+    try:
+        data = read_private_file(path)
+        checked = review()
+        if _FILE in checked.problems:
+            raise AlertError(f"the setup file {SETUP_PATH} cannot be used: {'; '.join(checked.problems[_FILE])}")
+        if not Path(db.DEFAULT_PATH).exists():
+            raise AlertError("there is no database yet, so no self-test link is stored; run store first")
+        conn = db.connect()
+        try:
+            done = record_self_test(conn, data, checked.entries)
+            day = self_test_status(conn, day=done.stored_at[:10])
+        finally:
+            conn.close()
+    except AlertError as refused:
+        print(f"Not recorded: {refused}.")
+        return 1
+    if not done.new:
+        print(f"Already recorded as event {done.event_id}. Nothing was added.")
+    else:
+        print(f"Recorded as event {done.event_id}: the self-test link (bait {done.bait_id}) was opened at {done.occurred_at} (UTC).")
+    if not done.counted:
+        print(
+            f"It does not count as the self-test: it came more than 45 minutes after the link was stored "
+            f"({done.stored_at}). Make a new self-test link, put it in the file, run store, and open it in time."
+        )
+        return 1
+    print(f"Receiver self-test of {done.stored_at[:10]}: {day.state}. Keep the saved email; it is the raw record.")
+    return 0
 
 
 def _print_review(checked: Review, path: Path) -> None:
@@ -303,11 +581,14 @@ def main(arguments: list[str]) -> int:
             return 1
         print(f"Written: {path}, with no links in it, readable by you only. Next: CANARYTOKENS-SETUP.md.")
         return 0
+    if len(arguments) == 2 and arguments[0] == "self-test":
+        return _self_test_command(Path(arguments[1]))
     if arguments not in (["check"], ["store"]):
         print(
             "Usage: python -m canarychat.canarytokens init\n"
             "       python -m canarychat.canarytokens check\n"
-            "       python -m canarychat.canarytokens store"
+            "       python -m canarychat.canarytokens store\n"
+            "       python -m canarychat.canarytokens self-test FILE   (the saved alert email)"
         )
         return 2
 

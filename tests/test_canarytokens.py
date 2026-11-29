@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,13 @@ import pytest
 from canarychat import canarytokens, db
 from canarychat.adapters.sites import SITES
 from canarychat.canarytokens import (
+    AlertError,
     SetupError,
     init,
     load,
+    read_alert,
+    read_private_file,
+    record_self_test,
     review,
     self_test_note,
     store,
@@ -350,6 +355,10 @@ def test_no_step_of_the_setup_uses_the_network(tmp_path, monkeypatch):
     write_setup(tmp_path / "data")
     assert canarytokens.main(["check"]) == 0
     assert canarytokens.main(["store"]) == 0
+    mail = tmp_path / "data" / "alert.eml"
+    mail.write_bytes(alert_mail(when=datetime.now(timezone.utc)))
+    mail.chmod(0o600)
+    assert canarytokens.main(["self-test", str(mail)]) == 0
 
 
 def git(*arguments):
@@ -361,6 +370,8 @@ def git(*arguments):
 def test_the_filled_in_file_can_never_be_committed():
     assert git("check-ignore", "-q", "data/canarytokens.toml").returncode == 0
     assert git("check-ignore", "-q", "canarytokens.toml").returncode == 0  # a copy left in the wrong folder
+    assert git("check-ignore", "-q", "data/alerts/self-test.eml").returncode == 0
+    assert git("check-ignore", "-q", "self-test.eml").returncode == 0  # a saved alert left in the wrong folder
     assert git("check-ignore", "-q", "src/canarychat/canarytokens.example.toml").returncode == 1
 
 
@@ -370,3 +381,284 @@ def test_no_committed_file_holds_a_canarytokens_link():
         path = REPO / name
         if path.is_file() and path.stat().st_size < 2_000_000:
             assert not live_link.search(path.read_text(errors="ignore")), name
+
+
+# The alert email of the self-test. The texts below follow the alert template of Canarytokens;
+# every token, memo and address in them is made up, and 192.0.2.x is an address range kept for examples.
+
+SELF_TEST, CONTROL, DEEPAI = 1, 0, 2  # the index of each entry in NAMES, which is also the number in its made-up link
+OUR_IP = "192.0.2.10"
+BROWSER = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Firefox/140.0"
+
+
+def alert_text(index=SELF_TEST, minutes=7, memo=None, ip=OUR_IP, when=None, token_text=None):
+    """The plain text of an alert, as the template of Canarytokens writes it."""
+    when = when or NOON + timedelta(minutes=minutes)
+    memo = f"cc-test-{index}" if memo is None else memo
+    return (
+        "Your Canarytoken was triggered!\n-------------------------------\n\n"
+        f"A Web bug Canarytoken has been triggered by the Source IP {ip}\n\n"
+        f"Reminder:\n  {memo}\n\nSource IP:\n  {ip}\n\n"
+        f"Date:\n  {when:%Y/%m/%d}\n\nTime:\n  {when:%H:%M} UTC\n\n"
+        f"User agent:\n  {BROWSER}\n\n"
+        f"Canarytoken ID:\n  {token(index) if token_text is None else token_text}\n\n"
+        "Alert History:\n  https://alerts.local-test.invalid/history\n\n"
+        "Manage Alert:\n  https://alerts.local-test.invalid/manage\n"
+    )
+
+
+def alert_html(**fields):
+    """The same alert as a web page in one line: each label in one cell and its value in the next."""
+    lines = [line.strip() for line in alert_text(**fields).splitlines() if line.strip()]
+    cells = "".join(f"<td>{line.rstrip(':')}</td>" for line in lines[2:])
+    return f"<html><head><title>Time</title><style>td {{ color: red }}</style></head><body><table><tr>{cells}</tr></table></body></html>"
+
+
+def alert_mail(html_only=False, serial=1, **fields):
+    """The alert as a saved email (.eml) with its headers."""
+    message = EmailMessage()
+    message["From"] = "Alerts <alerts@local-test.invalid>"
+    message["To"] = "project@local-test.invalid"
+    message["Subject"] = "Canarytokens Alert"
+    message["Date"] = "Thu, 03 Dec 2026 12:07:31 +0000"
+    message["Message-ID"] = f"<{serial}@local-test.invalid>"
+    if html_only:
+        message.set_content(alert_html(**fields), subtype="html")
+    else:
+        message.set_content(alert_text(**fields))
+        message.add_alternative(alert_html(**fields), subtype="html")
+    return message.as_bytes()
+
+
+@pytest.fixture
+def stored(tmp_path, conn):
+    """The seven made-up links, checked and stored at noon. Gives the entries of the setup file."""
+    entries = load(write_setup(tmp_path), hosts=[HOST])
+    store(conn, entries, created_at=at())
+    return entries
+
+
+def events(conn):
+    return [tuple(row) for row in conn.execute("SELECT bait.purpose, event.kind, event.class, event.occurred_at FROM canary_event AS event JOIN bait_value ON bait_value.id = event.bait_value_id JOIN bait ON bait.id = bait_value.bait_id ORDER BY event.id")]
+
+
+@pytest.mark.parametrize("make", [
+    lambda: alert_mail(),
+    lambda: alert_mail(html_only=True),
+    lambda: alert_text().encode(),  # the text of the alert copied out of a mail program
+    lambda: alert_html().encode(),
+    lambda: alert_text().replace(":\n  ", ": ").encode(),  # each value on the line of its label
+    lambda: alert_text().replace("\n", "\r\n").encode(),
+], ids=["email", "email with a web page only", "copied text", "copied web page", "values beside labels", "windows line ends"])
+def test_an_alert_is_read_the_same_from_every_form_it_can_be_saved_in(make):
+    alert = read_alert(make())
+
+    assert alert.token == token(SELF_TEST) and alert.memo == "cc-test-1"
+    assert alert.occurred_at == "2026-12-03T12:07:00.000Z"
+    assert alert.source_ip == OUR_IP and alert.client == BROWSER
+    assert token(SELF_TEST) not in repr(alert) and OUR_IP not in repr(alert)
+
+
+def test_the_self_test_alert_is_recorded_on_the_self_test_bait_and_the_self_test_passes(conn, stored):
+    before = self_test_status(conn, now=at(10))
+    mail = alert_mail()
+
+    done = record_self_test(conn, mail, stored, now=at(10))
+
+    assert before.state == "waiting"
+    assert done.new and done.counted and done.occurred_at == at(7) and done.stored_at == at()
+    row = conn.execute("SELECT * FROM canary_event WHERE id = ?", (done.event_id,)).fetchone()
+    assert (row["kind"], row["class"], row["occurred_at"], row["learned_at"]) == ("link_open", "self_test", at(7), at(10))
+    assert (row["source_ip"], row["client"]) == (OUR_IP, BROWSER)
+    assert row["raw"] == mail.decode() and "cc-test-1" in row["detail"]  # the email itself is kept, unchanged
+    assert events(conn) == [("self_test", "link_open", "self_test", at(7))]
+    assert done.bait_id == conn.execute("SELECT id FROM bait WHERE purpose = 'self_test'").fetchone()[0]
+    assert self_test_status(conn, now=at(10)).passed
+    assert self_test_note(conn, done.bait_id, now=at(10)) == "Self-test: its alarm is recorded. Nothing to do."
+    report = build_report(conn, now=at(10))
+    assert "Receiver self-test: Passed on 1 of 1 day(s) it was run, last on 2026-12-03. Today: passed." in report
+    assert "Control bait: Silent" in report and token(SELF_TEST) not in report and OUR_IP not in report
+
+
+def test_an_alert_in_the_minute_the_link_was_stored_is_accepted(tmp_path, conn):
+    """The alert gives the minute only: a link stored at 12:00:40 and opened at 12:00:50 reads as 12:00."""
+    entries = load(write_setup(tmp_path), hosts=[HOST])
+    store(conn, entries, created_at=db.utc_text(NOON + timedelta(seconds=40)))
+
+    done = record_self_test(conn, alert_text(minutes=0).encode(), entries, now=at(5))
+
+    assert done.new and done.counted and done.occurred_at == at(0)
+
+
+@pytest.mark.parametrize("make, reason", [
+    (lambda: alert_text(index=77), "unknown alert: its token belongs to no Canarytokens link in the database"),
+    (lambda: alert_text(index=CONTROL), "this alert is for the CONTROL link, not the self-test link"),
+    (lambda: alert_text(index=DEEPAI), "this alert is for a website link, not the self-test link"),
+    (lambda: alert_text(memo="cc-test-0"), "the reminder in the alert is not the memo of the self-test entry"),
+    (lambda: alert_text(memo=""), "the alert gives no reminder"),
+    (lambda: alert_text(minutes=-3), "before this self-test link was stored"),
+    (lambda: alert_text(minutes=-24 * 60), "before this self-test link was stored"),
+    (lambda: alert_text(minutes=13), "which has not come yet"),
+    (lambda: alert_text(token_text="short"), "the Canarytoken ID in the alert is not a token"),
+    (lambda: alert_text(token_text=token(SELF_TEST).upper()), "the Canarytoken ID in the alert is not a token"),
+    (lambda: alert_text().replace("Canarytoken ID:", "Token:"), "the alert gives no Canarytoken ID"),
+    (lambda: alert_text() + f"Canarytoken ID:\n  {token(CONTROL)}\n", "the alert gives more than one Canarytoken ID"),
+    (lambda: alert_text() + "Reminder:\n  cc-test-0\n", "the alert gives more than one reminder"),
+    (lambda: alert_text().replace("Time:", "Clock:"), "the alert gives no time"),
+    (lambda: alert_text().replace("2026/12/03", "2026/13/45"), "the date and time in the alert cannot be read"),
+    (lambda: alert_text().replace("12:07 UTC", "noon"), "the date and time in the alert cannot be read"),
+    (lambda: alert_text() + "Date:\n  2026/12/04\n", "the alert gives more than one date"),
+    (lambda: "Hello, this is another email.\n", "the alert gives no Canarytoken ID"),
+])
+def test_an_unknown_or_mismatched_alert_is_refused_and_nothing_is_recorded(conn, stored, make, reason):
+    for data in (make().encode(), b"\xff\xfe" + make().encode()):
+        with pytest.raises(AlertError) as refused:
+            record_self_test(conn, data, stored, now=at(10))
+
+        assert reason in str(refused.value)
+        for secret in ("madeup", OUR_IP, HOST, "http://"):
+            assert secret not in str(refused.value)
+    assert events(conn) == []
+    assert control_status(conn).ok and self_test_status(conn, now=at(10)).state == "waiting"
+
+
+def test_an_alert_is_refused_when_the_setup_file_no_longer_holds_the_link_as_its_self_test(tmp_path, conn, stored):
+    fields = setup_fields()
+    fields["self_test"]["link"] = link(80)
+    replaced = load(write_setup(tmp_path, fields), hosts=[HOST])
+
+    for entries in (replaced, [], [entry for entry in stored if entry.purpose != "self_test"]):
+        with pytest.raises(AlertError, match="the setup file does not hold this link as its self-test link"):
+            record_self_test(conn, alert_mail(), entries, now=at(10))
+    assert events(conn) == []
+
+
+def test_a_refused_email_with_a_web_page_part_names_the_fault_of_its_text(conn, stored):
+    with pytest.raises(AlertError, match="unknown alert"):
+        record_self_test(conn, alert_mail(index=77), stored, now=at(10))
+    for nothing in (b"", b"  \n"):
+        with pytest.raises(AlertError, match="the file is empty"):
+            read_alert(nothing)
+    with pytest.raises(AlertError, match="the file holds no text that can be read"):
+        read_alert(b"From: a@local-test.invalid\nContent-Type: image/png\n\nnot text\n")
+
+
+def test_the_same_alert_given_again_is_recorded_once(conn, stored):
+    first = record_self_test(conn, alert_mail(), stored, now=at(10))
+
+    again = record_self_test(conn, alert_mail(), stored, now=at(11))
+    as_text = record_self_test(conn, alert_text().encode(), stored, now=at(12))  # saved a second time, another way
+    resent = record_self_test(conn, alert_mail(serial=2), stored, now=at(13))  # the same access in a second email
+
+    assert first.new and not again.new and not as_text.new and not resent.new
+    assert {again.event_id, as_text.event_id, resent.event_id} == {first.event_id}
+    assert again.counted and as_text.counted
+    assert events(conn) == [("self_test", "link_open", "self_test", at(7))]
+    assert conn.execute("SELECT learned_at FROM canary_event").fetchone()[0] == at(10)  # the first record stands
+
+
+def test_a_second_access_is_a_second_event_not_a_duplicate(conn, stored):
+    first = record_self_test(conn, alert_mail(), stored, now=at(20))
+
+    another_minute = record_self_test(conn, alert_mail(minutes=9), stored, now=at(20))
+    another_address = record_self_test(conn, alert_mail(ip="192.0.2.99"), stored, now=at(20))
+
+    assert another_minute.new and another_address.new
+    assert len({first.event_id, another_minute.event_id, another_address.event_id}) == 3
+    assert conn.execute("SELECT count(*) FROM canary_event").fetchone()[0] == 3
+
+
+def test_an_alert_from_after_the_45_minutes_is_recorded_but_is_not_the_self_test(conn, stored):
+    done = record_self_test(conn, alert_mail(minutes=50), stored, now=at(55))
+    again = record_self_test(conn, alert_mail(minutes=50), stored, now=at(56))
+
+    assert done.new and not done.counted and not again.new and not again.counted
+    assert events(conn) == [("self_test", "link_open", None, at(50))]
+    assert self_test_status(conn, now=at(55)).state == "failed"
+    report = build_report(conn, now=at(55))
+    assert "Self-test bait was accessed 1 time(s) outside our own self-test" in report and "Today: failed" in report
+
+
+@pytest.mark.parametrize("make, reason", [
+    (lambda path: None, "does not exist"),
+    (lambda path: path.mkdir(), "is not a plain file"),
+    (lambda path: (path.write_bytes(alert_mail()), path.chmod(0o644)), "other users of this computer can read"),
+    (lambda path: (path.write_bytes(b"x" * 2_000_001), path.chmod(0o600)), "is larger than 2 MB"),
+])
+def test_a_saved_alert_is_read_only_from_a_private_plain_file_of_a_sane_size(tmp_path, make, reason):
+    path = tmp_path / "alert.eml"
+    make(path)
+
+    with pytest.raises(AlertError, match=reason):
+        read_private_file(path)
+
+
+def alert_now(index=SELF_TEST, **fields):
+    """An alert for this very minute, for the commands, which take the time from the clock."""
+    return alert_mail(index=index, when=datetime.now(timezone.utc), **fields)
+
+
+def save(path, data, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(mode)
+    return str(path)
+
+
+def test_the_self_test_command_records_the_saved_email_once_and_prints_nothing_secret(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(canarytokens, "TOKEN_HOSTS", (HOST,))
+    alerts = tmp_path / "data" / "alerts"
+    mail = save(alerts / "self-test.eml", alert_now())
+
+    assert canarytokens.main(["self-test"]) == 2 and "self-test FILE" in capsys.readouterr().out
+    assert canarytokens.main(["self-test", mail]) == 1
+    assert "Not recorded: the setup file data/canarytokens.toml cannot be used: it does not exist" in capsys.readouterr().out
+    write_setup(tmp_path / "data")
+    assert canarytokens.main(["self-test", mail]) == 1
+    assert "there is no database yet" in capsys.readouterr().out
+    assert not (tmp_path / "data" / "canarychat.sqlite").exists()
+    assert canarytokens.main(["store"]) == 0
+    capsys.readouterr()
+
+    assert canarytokens.main(["self-test", str(alerts / "missing.eml")]) == 1
+    assert canarytokens.main(["self-test", save(alerts / "open.eml", alert_now(), mode=0o644)]) == 1
+    assert canarytokens.main(["self-test", save(alerts / "unknown.eml", alert_now(index=77))]) == 1
+    assert canarytokens.main(["self-test", save(alerts / "control.eml", alert_now(index=CONTROL))]) == 1
+    assert canarytokens.main(["self-test", save(alerts / "memo.eml", alert_now(memo="cc-test-5"))]) == 1
+    refused = capsys.readouterr().out
+    for reason in ("missing.eml does not exist", "chmod 600", "unknown alert", "CONTROL link", "is not the memo of the self-test entry"):
+        assert reason in refused
+    assert refused.count("Not recorded: ") == 5
+
+    assert canarytokens.main(["self-test", mail]) == 0
+    recorded = capsys.readouterr().out
+    assert "Recorded as event 1: the self-test link (bait 7) was opened at " in recorded
+    assert f"Receiver self-test of {db.utc_now()[:10]}: passed." in recorded
+    assert canarytokens.main(["self-test", mail]) == 0
+    again = capsys.readouterr().out
+    assert "Already recorded as event 1. Nothing was added." in again
+
+    for output in (refused, recorded, again):
+        for secret in ("madeup", OUR_IP, "http", "Mozilla"):
+            assert secret not in output
+    connection = db.connect(tmp_path / "data" / "canarychat.sqlite")
+    assert events(connection)[0][:3] == ("self_test", "link_open", "self_test") and len(events(connection)) == 1
+    connection.close()
+
+
+def test_the_self_test_command_says_when_an_alert_came_too_late_to_count(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(canarytokens, "TOKEN_HOSTS", (HOST,))
+    (tmp_path / "data").mkdir()
+    write_setup(tmp_path / "data")
+    connection = db.connect(tmp_path / "data" / "canarychat.sqlite")
+    an_hour_ago = db.utc_text(datetime.now(timezone.utc) - timedelta(hours=1))
+    store(connection, load(tmp_path / "data" / "canarytokens.toml", hosts=[HOST]), created_at=an_hour_ago)
+    connection.close()
+
+    assert canarytokens.main(["self-test", save(tmp_path / "data" / "alerts" / "late.eml", alert_now())]) == 1
+
+    output = capsys.readouterr().out
+    assert "Recorded as event 1" in output and "It does not count as the self-test" in output
+    assert "Make a new self-test link" in output
