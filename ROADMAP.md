@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated 2026-11-28. Releases match PRD.md section 12. No dates are promised.
+Last updated 2026-11-29. Releases match PRD.md section 12. No dates are promised.
 Each release ends with a check. The next release starts only when the check passes.
 
 ## Release 0: research and decisions
@@ -12,15 +12,16 @@ Status: partly done.
 | Read the Dragos study | Done |
 | Read the UC Davis study and its code | Done (README and method) |
 | Read the IMDEA study | Done (method and results; GitHub artifacts not opened) |
-| Candidate websites | 27 listed, reachability checked |
+| Candidate websites | 27 listed and checked in a browser; 7 work without login; at least 13 more needed |
 | Candidate Telegram bots | 17 listed with user counts; 3 more needed |
 | Candidate extensions | 9 named; store IDs and 10 more needed |
-| Check each website by hand: does chat work without login? | Not done |
+| Check each website in a browser: does chat work without login? | Done 2026-11-29 (automated browser; results in TARGETS.md section 2) |
 | Legal questions listed | Done; lawyer check not done |
-| Decisions in PRD section 14 (eight) | Waiting for the owner |
+| Check each candidate extension: does its own chat work without an account? | Not done |
+| Decisions in PRD section 14 (nine) | Waiting for the owner |
 
-Check before release 1: 5 websites confirmed to work without login.
-Check before release 2: 20 websites confirmed, 20 bots listed, and the eight PRD decisions made.
+Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 7 confirmed.
+Check before release 2: 20 websites confirmed, 20 bots listed, and the nine PRD decisions made.
 
 ## Release 1: one-day test
 
@@ -32,7 +33,7 @@ Goal: prove the method works end to end at the smallest size.
 4. Save the traffic and list every company each site contacted.
 5. Write a one-page result.
 
-Check: for each of the 5 sites, a list of where the message went; the self-test alarm arrived; the control link stayed silent.
+Check: for each of the 5 sites, a list of the companies its page sent the message to; the self-test alarm arrived; the control link stayed silent.
 Needs from the owner: an email address where alarms are sent.
 
 ## Release 2: version 0.1 (websites)
@@ -55,7 +56,7 @@ Needs from the owner: a decision on where tests are sent from (laptop or rented 
 1. Telegram adapter, with link previews off.
 2. Our own control bot.
 3. Adapters for 20 bots.
-4. Extension adapter: isolated browser, one extension, stand-in chat page.
+4. Extension adapter: isolated browser, one extension; bait typed on a stand-in chat page, and in the extension's own chat where that can be used.
 5. 10 extensions.
 
 Check: 20 bots and 10 extensions tested daily for 7 days.
@@ -90,7 +91,8 @@ Check: PRD section 11 is met: 50 tools (20 websites, 20 bots, 10 extensions) tes
 
 | Risk | Effect |
 | --- | --- |
-| Fewer than 20 websites work without login or CAPTCHA | Version 0.1 starts with fewer sites |
+| Fewer than 20 websites work without login or CAPTCHA (only 7 of the first 27 did) | Version 0.1 starts with fewer sites, or waits for more candidates |
 | No bait is used in the first weeks | "Leak proven" results come late; traffic results still arrive |
 | The lawyer check takes long | Version 1.0 waits; testing continues in private |
 | Sites change often | Time goes to fixing adapters |
+| Many extensions need an account or payment for their own chat | Those extensions get the stand-in page test only |

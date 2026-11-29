@@ -1,6 +1,6 @@
 # CanaryChat: product requirements (PRD)
 
-Status: draft 2, 2026-11-28. Owner: Kavin Harish. "CanaryChat" is a working name.
+Status: draft 3, 2026-11-29. Owner: Kavin Harish. "CanaryChat" is a working name.
 Nothing is built yet. This document says what the product must do, not how the code is written.
 
 ## 1. Summary
@@ -20,7 +20,7 @@ The results go to a public leak board and a block list.
 ## 3. Goals
 
 1. Detect, with proof, third-party AI tools that leak user prompts.
-2. Show where each tool sends a prompt (which servers and companies) from the first day of testing.
+2. Show which servers and companies each tool's page or extension sends a prompt to, from the first day of testing. What the tool's own server does with the prompt afterwards cannot be seen this way; only canaries cover that.
 3. Publish results that ordinary people can read and security teams can use to block tools.
 4. Give tool makers and app stores evidence they can act on.
 
@@ -46,7 +46,7 @@ The results go to a public leak board and a block list.
 
 1. Bait maker creates a unique fake secret for one message.
 2. Robot user sends a normal-looking message with that secret to one tool.
-3. Watcher records where the tool sends the message right away.
+3. Watcher records which servers the tool's page or extension sends the message to right away.
 4. Alarm fires if anyone uses the secret later, and is matched to the exact tool and message.
 5. Analysis writes a plain summary of what happened.
 6. Maker is told first; after the waiting period the finding is published.
@@ -71,7 +71,7 @@ Priority: M = must have for version 1.0, S = should have, L = later.
 | --- | --- | --- |
 | R1 | Send messages to free AI chat websites that need no login | M |
 | R2 | Send messages to Telegram AI bots | M |
-| R3 | Test AI browser extensions inside an isolated browser | M |
+| R3 | Test AI browser extensions inside an isolated browser: bait typed on a stand-in page, and in the extension's own chat where that can be used | M |
 | R4 | Test Android AI apps on an emulator | L |
 | R5 | Messages look like real user messages and differ each time (written by an AI model) | S |
 | R6 | Low volume: at most 10 messages per tool per day; no CAPTCHA bypass; no fake accounts | M |
@@ -82,7 +82,7 @@ Priority: M = must have for version 1.0, S = should have, L = later.
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
-| W1 | Record every server the tool contacts while the message is sent, and whether the bait appears in that traffic | M |
+| W1 | Record every server the test browser contacts while the message is sent, and whether the bait appears in that traffic | M |
 | W2 | Run the fake servers that the bait points to (web, login page; SSH and others later) and log every access | M |
 | W3 | Receive AWS key alerts and link them to the bait | M |
 | W4 | Match every alarm to one tool, one message, one time; store IP address, network, country, client and timing | M |
@@ -114,11 +114,15 @@ Priority: M = must have for version 1.0, S = should have, L = later.
 | Level | Meaning | Evidence needed |
 | --- | --- | --- |
 | Leak proven | Someone used bait that only this tool received | A fake password or key was used; control bait is silent |
-| Prompts retained and read | Messages sent to this tool were opened later | A link was opened more than 24 hours after the message, on two different baits, on different days |
-| Shares prompts | The tool sends the prompt to another company | The bait text appears in traffic to a domain the tool does not own, in two separate runs |
-| No alarm so far | Nothing seen yet | At least 30 days of tests; shown with the number of tests and the date of the first test; never called "safe" |
-| Result pending | No result can be shown yet | Fewer than 30 days of tests, or a finding is waiting for the maker's answer |
+| Prompts retained | Messages sent to this tool were kept, and a link in them was opened later by a person or a program | A link was opened more than 24 hours after the message, on two different baits, on different days |
+| Shares prompts | The tool's page or extension sends the prompt straight to another company | The bait text appears in traffic from our test browser to a domain the tool does not own, in two separate runs |
+| No alarm so far | Nothing seen in tests up to the board date | At least 30 days of tests up to the board date; shown with the number of tests and both dates; never called "safe" |
+| Result pending | No result can be shown yet | Fewer than 30 days of tests up to the board date (one rare exception is in EVIDENCE-RULES.md section 3) |
 | Not testable | Login, CAPTCHA, payment or a bot block stops the test | Stated as such |
+
+The board date is 7 days plus one waiting period before today. The board shows test results only up to that date. A finding made after the board date changes nothing on the board until it is published, so the board gives no hint while the maker has time to answer.
+
+"Shares prompts" covers only what leaves our test browser. What a tool's own server passes on to other companies cannot be seen in traffic.
 
 Every published claim must be reproducible from stored evidence: the message, the bait, the traffic capture and the alarm log.
 The exact rules are in EVIDENCE-RULES.md.
@@ -130,6 +134,7 @@ The exact rules are in EVIDENCE-RULES.md.
 3. If stolen bait is in active use, the app store or platform is told at the same time as the maker.
 4. The maker's reply, or silence, is recorded and shown with the finding. If the maker fixes the problem, the board says so.
 5. Published text states only what the evidence shows.
+6. The board runs behind by 7 days plus the waiting period (the board date in section 8). The 7 days are for checking an event and sending the report.
 
 The full steps are in ETHICS-AND-LEGAL.md section 3.
 
@@ -147,7 +152,7 @@ The full steps are in ETHICS-AND-LEGAL.md section 3.
 - 50 tools tested daily for 30 days: 20 websites, 20 Telegram bots and 10 browser extensions.
 - Every alarm is matched to exactly one tool and message.
 - Control bait never fires.
-- At least 5 tools with a "Shares prompts", "Prompts retained and read" or "Leak proven" result, each sent to its maker.
+- At least 5 tools with a "Shares prompts", "Prompts retained" or "Leak proven" result, each sent to its maker.
 - Leak board and block list are public and update without manual work.
 
 A leak is not guaranteed in 30 days. The "Shares prompts" results do not depend on one.
@@ -157,7 +162,7 @@ A leak is not guaranteed in 30 days. The "Shares prompts" results do not depend 
 | Release | Contents | Check |
 | --- | --- | --- |
 | 0. Research | Read the earlier studies and their code; target list of 20 sites and 20 bots; legal questions listed; open decisions made | 5 sites confirmed before release 1; 20 sites, 20 bots and all decisions before release 2 |
-| 1. One-day test | 5 websites, one bait link each, traffic capture, a control link and a self-test link | A report showing where each prompt went; the self-test alarm arrives |
+| 1. One-day test | 5 websites, one bait link each, traffic capture, a control link and a self-test link | A report showing which companies each site's page sent the prompt to; the self-test alarm arrives |
 | 2. Version 0.1 | Bait maker, alarms, 20 websites, daily runs, private report | 7 days of unattended runs |
 | 3. Version 0.2 | Telegram bots, browser extensions | 20 bots and 10 extensions tested daily for 7 days |
 | 4. Version 0.3 | AI-written messages, incident summaries | Summaries match the raw evidence |
@@ -174,18 +179,21 @@ The tasks of each release are in ROADMAP.md.
 | Sites change and adapters break | Fewer tools tested | Small adapters, automatic breakage report (R8) |
 | Wrong accusation | Harm to an honest tool, legal risk | One bait per tool, control bait, expected-fetch rule (W5), maker told first |
 | Tools detect the robot | Tool behaves differently | Low volume, realistic messages |
+| Thieves recognise free Canarytokens AWS keys without using them (RESEARCH.md section 3) | Leaks are missed; a silent AWS key means little | The fake login cannot be checked without trying it; own AWS keys later |
+| An extension's own chat needs an account or payment | Only the stand-in page test is possible for it | Open decision 9; the stand-in page test needs no account |
 | Legal complaint from a named tool | Takedown demand | Evidence-only wording, disclosure period, legal check before launch |
 
 ## 14. Open decisions
 
 1. Final name.
-2. Waiting period before naming a tool: 30 days (proposed), the 90 days often used for software bugs, or the 120 days in CERT-In's policy.
+2. Waiting period before naming a tool: 30 days (proposed), the 90 days often used for software bugs, or the 120 days in CERT-In's policy. The board date (section 8) follows this choice.
 3. Fake servers: free Canarytokens plus a free Cloudflare Worker address (proposed), or our own domain and server.
 4. Which AI model writes the messages: a free local model (proposed) or a paid API.
 5. Legal check for publishing from India: not done yet. This includes whether to skip sites whose terms forbid automated use.
 6. Whether the code is open source (proposed: yes, MIT), with the bait database kept private.
 7. Where tests are sent from: the owner's laptop, or a rented server or VPN that hides the home address (see THREAT-MODEL.md).
 8. How the bait database is encrypted.
+9. Whether a tool that needs an account may be tested with one project account made with the owner's real details. Proposed: yes for browser extensions, as for Telegram; no for websites in version 1.0. A tool that needs payment stays "Not testable".
 
 ## 15. Earlier work this builds on
 

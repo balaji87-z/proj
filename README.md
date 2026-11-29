@@ -7,7 +7,7 @@ CanaryChat finds out which third-party AI tools leak what people type into them.
 
 1. Make a fake secret (a canary) that exists in one place only.
 2. Send it inside a normal-looking message to one AI tool.
-3. Watch where the tool sends the message, and wait.
+3. Watch where the tool's page sends the message, and wait.
 4. If anyone uses the fake secret, the message given to that tool has leaked.
 
 It is like marking a banknote and giving it to one shopkeeper. If the note turns up with a thief, you know where it came from.

@@ -1,6 +1,6 @@
 # Target list
 
-Last updated 2026-11-28.
+Last updated 2026-11-29.
 
 Being on this list says nothing bad about a tool. These are candidates to test, chosen because many people use them or because nobody has tested them.
 
@@ -19,42 +19,54 @@ A few tools run by the model maker are kept as a comparison group.
 
 ## 2. Free AI chat websites
 
-Checked on 2026-11-28 with one plain web request per site. "Reachable" means the site answered. "Blocks plain requests" means it answered with an error code 403, which usually means bot protection.
-Not checked yet: whether chat works without login. That needs a real browser visit in release 0.
+Two checks were made.
 
-| # | Site | Result on 2026-11-28 | Note |
+- 2026-11-28: one plain web request per site, to see whether the site answers at all.
+- 2026-11-29: a visit with an automated Chromium browser (Playwright, no visible window, a fresh profile per site). One harmless question with no bait was typed into the chat box. A site counts as "Works" only when the answer came back. No CAPTCHA was solved and no account was made.
+
+| # | Site | Browser check on 2026-11-29 | Note |
 | --- | --- | --- | --- |
-| 1 | deepai.org/chat | Reachable | |
-| 2 | toolbaz.com/writer/chat-gpt-alternative | Reachable | Says "no login" on its own page |
-| 3 | chat.chatbotapp.ai | Reachable | |
-| 4 | aichatting.net | Reachable | |
-| 5 | chateverywhere.app | Reachable | |
-| 6 | chatai.org | Reachable | chatgpt.org and chat-gpt.org redirect here |
-| 7 | chatai.de | Reachable | chatopenai.de redirects here |
-| 8 | chatai.com | Reachable | |
-| 9 | popai.pro | Reachable | |
-| 10 | hix.ai | Reachable | |
-| 11 | chatgot.io | Reachable | |
-| 12 | gptgo.ai | Reachable | |
-| 13 | yeschat.ai | Reachable | |
-| 14 | blackbox.ai | Reachable | Coding assistant |
-| 15 | you.com | Reachable | AI search |
-| 16 | felo.ai | Reachable | AI search |
-| 17 | komo.ai | Reachable | AI search |
-| 18 | iask.ai | Reachable | AI search |
-| 19 | andisearch.com | Reachable | AI search |
-| 20 | chatpdf.com | Reachable | Document chat |
-| 21 | genai.h2o.ai | Reachable | gpt.h2o.ai redirects here |
-| 22 | huggingface.co/chat | Reachable | May need login |
-| 23 | venice.ai | Reachable | Sells itself on privacy |
-| 24 | duck.ai | Reachable | Sells itself on privacy |
-| 25 | talkai.info | Blocks plain requests | |
-| 26 | unlimitedai.org | Blocks plain requests | chatgptfree.ai redirects here |
-| 27 | phind.com | Blocks plain requests | |
+| 1 | deepai.org/chat | Works | |
+| 2 | toolbaz.com/writer/chat-gpt-alternative | Works | Cookie consent first; sent with the "Generate" button, not the Enter key |
+| 3 | chat.chatbotapp.ai | Login needed | Sign-up window appears after the message is sent |
+| 4 | aichatting.net | Works | |
+| 5 | chateverywhere.app | Login needed | Now a product for schools. The chat asks to sign in or to "sign up as guest"; the guest option was not tried |
+| 6 | chatai.org | Works | The chat is at chatai.org/chat; a full-screen advert must be closed first. chatgpt.org and chat-gpt.org redirect here |
+| 7 | chatai.de | Blocked by a bot check | The Cloudflare check on the page did not pass, so sending stayed off. chatopenai.de redirects here |
+| 8 | chatai.com | No chat | Now an AI news site |
+| 9 | popai.pro | Login needed | Now a slide maker; login window after the message is sent |
+| 10 | hix.ai | Login needed | Sign-up window after the message is sent |
+| 11 | chatgot.io | No answer | The message was accepted; no answer came back within a minute, in three tries |
+| 12 | gptgo.ai | Blocked by a bot check | Cloudflare "verify you are human" box, then an error |
+| 13 | yeschat.ai | Login needed | Sign-in window after the message is sent |
+| 14 | blackbox.ai | Login needed | The home page is now a product for companies; every link leads to login |
+| 15 | you.com | Login needed | The home page is now a product for developers; you.com/chat leads to sign-in |
+| 16 | felo.ai | Blocked by a bot check | Security check after the message is sent |
+| 17 | komo.ai | Login needed | An account is needed to search |
+| 18 | iask.ai | Works | AI search |
+| 19 | andisearch.com | Works | AI search |
+| 20 | chatpdf.com | Works | Document chat; it answered a plain question without a document |
+| 21 | genai.h2o.ai | Login needed | Opens an app list with a sign-in button; no chat was reached. gpt.h2o.ai redirects here |
+| 22 | huggingface.co/chat | Login needed | Leads to login after "Start chatting" |
+| 23 | venice.ai | No answer | The guest chat opens; every try ended in "An unexpected error occurred". Sells itself on privacy |
+| 24 | duck.ai | Blocked by a bot check | Picture CAPTCHA after the message is sent. Sells itself on privacy |
+| 25 | talkai.info | Blocked by a bot check | Cloudflare check page on arrival |
+| 26 | unlimitedai.org | Blocked by a bot check | Cloudflare check page after the message is sent. chatgptfree.ai redirects here |
+| 27 | phind.com | Gone | "Page not found" |
 
-Dropped: aichatonline.org, free.chatgpt.org.uk and chat.lmsys.org gave no answer. arena.ai publishes prompts by design, so it is not a fair target.
+Result: 7 work without login (1, 2, 4, 6, 18, 19, 20). 10 need login, 6 are blocked by a bot check, 2 gave no answer, 1 has no chat any more, and 1 is gone.
 
-Tools that promise privacy (23, 24) are useful: a promise can be tested.
+What this check does not show:
+
+- A bot check that stops an automated browser may let a person through. The robot user is automated, so this result is the one that counts for the project. A browser with a visible window may pass some of these checks; that was not tried.
+- The two "No answer" sites (11, 23) may work by hand. They need one visit by a person.
+- Each site got one question on one day. Sites change often: 6 of the 27 were no longer the free chat site that search results described (5, 8, 9, 14, 15, 27).
+
+Dropped earlier: aichatonline.org, free.chatgpt.org.uk and chat.lmsys.org gave no answer on 2026-11-28. arena.ai publishes prompts by design, so it is not a fair target.
+
+Still needed: at least 13 more websites that work without login, to reach the 20 in the plan.
+
+Tools that promise privacy (23, 24) would be useful targets, because a promise can be tested. Neither could be tested by the automated browser.
 
 ## 3. Telegram AI bots
 
@@ -93,6 +105,7 @@ Monica, Sider, ChatGPT for Google, Merlin, MaxAI, Perplexity, HARPA.AI, TinaMind
 Sider's store page showed about 5 million users in October 2026 (source: https://whizi.io/resources/best-ai-chrome-extensions/).
 
 Still needed: Chrome Web Store IDs and user counts for all nine, and at least ten further AI extensions that the study did not cover.
+Not checked yet: which of them let their own chat be used without an account. Every extension can get the stand-in page test; the own-chat test depends on PRD open decision 9.
 
 ## 5. Android AI apps
 
@@ -100,8 +113,8 @@ Not listed yet. This is the last release.
 
 ## 6. Order of testing
 
-1. One-day test: the first 5 sites in section 2 that work without login.
-2. Version 0.1: 20 websites from section 2 that work without login.
+1. One-day test: sites 1, 2, 4, 6 and 18 in section 2, the first five that work without login.
+2. Version 0.1: 20 websites that work without login: the 7 found in section 2 and at least 13 more.
 3. Version 0.2: the Telegram bots in section 3, then extensions.
 
 ## 7. Record kept for every target

@@ -1,6 +1,6 @@
 # Tech stack
 
-Last updated 2026-11-28. These are proposals. Nothing is installed yet.
+Last updated 2026-11-29. These are proposals. Nothing is installed yet.
 Rule for choosing: free, well known, and already used by the earlier studies where possible.
 
 | Need | Choice | Why | Other option |
@@ -24,6 +24,7 @@ Rule for choosing: free, well known, and already used by the earlier studies whe
 
 - The AI model that writes messages must be local or must never be given bait. A paid API would itself be an AI provider that sees the prompt.
 - Canarytokens AWS key alerts arrive 2 to 30 minutes after use. The matcher must allow for that.
+- Free Canarytokens AWS keys can be recognised as bait without being used (RESEARCH.md section 3). Self-hosted Canarytokens or keys from an own AWS account avoid that; both need an AWS account and a check of AWS rules.
 - Creating Canarytokens in bulk on the free site is not confirmed. The first version can create them by hand in small batches.
 - The project folder must not sit inside a cloud-synced folder, because the bait database would then be copied to a third party.
 

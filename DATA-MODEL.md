@@ -1,6 +1,6 @@
 # Data model
 
-Last updated 2026-11-28. This lists what is stored and how the records link. Field names are proposals.
+Last updated 2026-11-29. This lists what is stored and how the records link. Field names are proposals.
 
 ## 1. How records link
 
@@ -135,8 +135,8 @@ One row per access to a bait value.
 3. All times are stored in UTC.
 4. Bait values exist only inside the protected store: the bait_value records, the message record and the saved traffic of that run. They never appear in logs, screenshots or error reports.
 5. A bait is used for one message only. If the send fails, the bait still counts as used and is never sent again.
-6. Public outputs read only: findings that were published (including ones later fixed or withdrawn), and test counts for tools that have no finding.
-7. A tool with a finding in state draft or disclosed is shown as "Result pending", never as "No alarm so far".
+6. Public outputs read only: findings that were published (including ones later fixed or withdrawn), and test counts up to the board date (7 days plus one waiting period before today; EVIDENCE-RULES.md section 3).
+7. A finding in state draft or disclosed changes nothing in public outputs. If its first event is on or before the board date, the tool is shown as "Result pending", never as "No alarm so far".
 8. Attacker IP addresses are stored in full as evidence and shown partly masked in public.
 9. A hash of each day's records is stored in a separate place, so later changes can be detected.
 

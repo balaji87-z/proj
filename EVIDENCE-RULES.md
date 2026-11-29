@@ -1,14 +1,16 @@
 # Evidence rules
 
-Last updated 2026-11-28. These rules decide what the project may claim about a tool.
+Last updated 2026-11-29. These rules decide what the project may claim about a tool.
 The aim is that no honest tool is ever blamed. When in doubt, the lower level is used.
 
 ## 1. The two kinds of evidence
 
 | Kind | What it shows | When it is available |
 | --- | --- | --- |
-| Traffic evidence | Where the tool sends the message at the moment it is sent | At once, for websites and extensions |
+| Traffic evidence | Which servers the tool's page or extension sends the message to from our test browser, at the moment it is sent | At once, for websites and extensions |
 | Canary evidence | That someone later read or used the message | Hours to weeks later, for every kind of tool |
+
+Traffic evidence stops at the tool's own server. If that server passes the message on to a model provider or anyone else, the traffic does not show it. Only canary evidence reaches behind the tool's server.
 
 ## 2. Classes of canary event
 
@@ -33,15 +35,23 @@ No honest use exists for a password or key that was only ever typed into a chat.
 | Level | Claim | Minimum evidence |
 | --- | --- | --- |
 | Leak proven | "Bait that only this tool received was used by someone." | One credential use, with every check in section 4 passed |
-| Prompts retained and read | "Messages sent to this tool were opened later." | Delayed access on two different baits, on different days |
-| Shares prompts | "This tool sends your message to another company." | The bait text is seen in traffic to a domain the tool's operator does not own, in two separate runs |
-| No alarm so far | "We tested N times since DATE and saw nothing." | At least 30 days of tests, and none of the above applies |
-| Result pending | "No result can be shown yet." | Fewer than 30 days of tests, or a finding is waiting for the maker's answer |
+| Prompts retained | "Messages sent to this tool were kept, and links in them were opened later." | Delayed access on two different baits, on different days |
+| Shares prompts | "This tool's page (or extension) sends your message straight to another company." | The bait text is seen in traffic from our test browser to a domain the tool's operator does not own, in two separate runs |
+| No alarm so far | "We tested N times from DATE to the board date and saw nothing." | At least 30 days of tests up to the board date, and none of the above applies |
+| Result pending | "No result can be shown yet." | Fewer than 30 days of tests up to the board date, or the exception below |
 | Not testable | "We could not test this tool." | Login, CAPTCHA, payment or a bot block stopped the test |
 
-"Result pending" says nothing about what was found. New tools and tools under disclosure look the same on the board, so the waiting period is kept.
+The board date is 7 days plus one waiting period before today. The 7 days are for checking an event and sending the report to the maker. The board shows test results only up to the board date.
 
-"Shares prompts" is not always wrong-doing. A wrapper tool must send the message to a model provider to work. The claim is only that the user's message reaches that other company, and whether the tool tells its users so.
+- "No alarm so far" always states both dates: "N tests from DATE to BOARD DATE, no alarm."
+- A finding made after the board date changes nothing on the board. When the board date reaches the day of the finding, the waiting period is over and the finding is published.
+- So the board gives no hint about a finding while the maker has time to answer.
+- The exception: if a finding is still unpublished when the board date reaches its first event (the checks took longer than 7 days, or the maker was given more time), the tool shows "Result pending" until the finding is published. In that case the board does hint that something was found, so this is kept rare.
+
+"Prompts retained" does not claim that a person read the message. Model providers' own crawlers also open links days later (RESEARCH.md section 3). The claim is only that the message was kept and that something opened the link.
+
+"Shares prompts" covers only what leaves our test browser: analytics, advertising, session recording, or a model provider that the page calls directly. A wrapper tool that passes the message on from its own server gets no "Shares prompts" result for that, because it cannot be seen.
+"Shares prompts" is not always wrong-doing. The claim is only that the user's message reaches that other company, and whether the tool tells its users so.
 
 ## 4. Checks before any "leak" claim
 
@@ -80,13 +90,13 @@ A canary shows that a message leaked. It does not show where. A message can pass
 | Level | Allowed wording | Not allowed |
 | --- | --- | --- |
 | Leak proven | "A password sent only to X on 3 Dec was tried on 5 Dec from a network in Y." | "X steals passwords" |
-| Prompts retained and read | "Links sent only to X were opened 3 and 9 days later." | "X spies on users" |
-| Shares prompts | "X sends the full message to Z." | "X sells your data" |
-| No alarm so far | "120 tests since 1 Dec, no alarm." | "X is safe" |
+| Prompts retained | "Links sent only to X were opened 3 and 9 days later." | "X spies on users", "X's staff read your chats" |
+| Shares prompts | "X's page sends the full message to Z." | "X sells your data" |
+| No alarm so far | "120 tests from 1 Dec to 31 Jan, no alarm." | "X is safe" |
 | Result pending | "Result pending." | Any hint about what was found |
 
 ## 8. Changing a result
 
 - A finding is withdrawn at once if a check in section 4 is later found to have failed. The withdrawal stays visible.
 - A fixed problem is marked "fixed" with the date; the history stays.
-- The numbers in this file (10 minutes, 24 hours, two baits, 30 days) are starting values. They are reviewed after the first 30 days of data.
+- The numbers in this file (10 minutes, 24 hours, two baits, 30 days, 7 days) are starting values. They are reviewed after the first 30 days of data.

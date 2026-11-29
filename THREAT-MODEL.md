@@ -1,6 +1,6 @@
 # Threat model
 
-Last updated 2026-11-28. This is about threats to the project itself: what could make its results wrong, or harm its owner.
+Last updated 2026-11-29. This is about threats to the project itself: what could make its results wrong, or harm its owner.
 
 ## 1. What must be protected
 
@@ -20,7 +20,7 @@ Last updated 2026-11-28. This is about threats to the project itself: what could
 | 2 | The message-writing AI model sees bait | The model's provider becomes a second holder of the bait | Local model; bait inserted after the text is written |
 | 3 | Something in the test browser copies the message (sync, another extension, crash reporter, spell-check service) | False blame on the tool | Fresh browser profile per run, no sign-in, no sync, one extension at most, online spell-check off |
 | 4 | The platform fetches links itself (messaging link previews, safe-browsing checks) | A fetch that looks like a leak | Previews switched off; "platform fetch" class; credential bait does not have this problem |
-| 5 | Attackers recognise the bait as fake and do not use it | Leaks are missed | Several kinds of bait per message; own keys and domains later; never claim "safe" |
+| 5 | Attackers recognise the bait as fake and do not use it. This is known to work for free Canarytokens AWS keys: a free scanner identifies them without using them | Leaks are missed | Several kinds of bait per message; the fake login cannot be checked without trying it; own AWS keys and domains later; never claim "safe" |
 | 6 | Tools detect the robot and behave well, or block it | Leaks are missed | Low volume, varied realistic messages, real browser |
 | 7 | Someone triggers bait on purpose to frame a tool or confuse results (for example after a disclosure) | Wrong or noisy results | Disclosures share only part of a bait value; bait is retired when shared; later events are not counted |
 | 8 | Evidence is questioned or altered | Claims cannot be defended | Records are never edited; raw data kept; hashes of daily records stored separately |
@@ -37,6 +37,8 @@ Last updated 2026-11-28. This is about threats to the project itself: what could
 - A leak that never uses the bait will not be seen. This is stated on every result.
 - A tool that treats robots differently from people can pass the test.
 - Hosted bait (Canarytokens) depends on a third party staying online.
+- A careful thief can recognise a free Canarytokens AWS key and leave it alone. A silent AWS key means little.
+- Traffic capture cannot see what a tool's own server passes on to other companies. Only canaries cover that.
 
 ## 4. Checks that run all the time
 
@@ -49,4 +51,4 @@ Last updated 2026-11-28. This is about threats to the project itself: what could
 
 1. Whether to send tests from the laptop or from a rented server or VPN (threat 12; PRD decision 7).
 2. How the database is encrypted (threat 1; PRD decision 8).
-3. Whether attackers can spot Canarytokens AWS keys without using them (threat 5). Not researched yet.
+3. When to move from free Canarytokens AWS keys to our own keys (threat 5; RESEARCH.md section 3). It needs an AWS account and the check of AWS rules in ETHICS-AND-LEGAL.md section 4.

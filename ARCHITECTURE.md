@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-28. This is the planned design. Nothing is built yet.
+Last updated 2026-11-29. This is the planned design. Nothing is built yet.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -56,7 +56,7 @@ Requirement IDs such as B1 or W5 refer to PRD.md.
 | Bait maker | Creates unique bait for one message; keeps control bait that is sent to nobody, and self-test bait that we open ourselves | B1 to B4, W8 |
 | Message writer | An AI model writes a realistic message with a placeholder; the bait is inserted afterwards | B5, R5 |
 | Adapter | Knows how to talk to one kind of tool. One small file per tool | R1 to R4, R7 |
-| Traffic capture | Records every request the tool makes while the message is sent | W1 |
+| Traffic capture | Records every request that leaves the test browser while the message is sent | W1 |
 | Canary receivers | The fake places the bait points to. They log every access | W2, W3 |
 | Matcher | Links an access to the bait, the message and the tool | W4 |
 | Classifier | Gives each event a class and each tool a result level, using the evidence rules | W5, A1 |
@@ -89,10 +89,14 @@ All adapters offer the same four actions: open, send a message, read the answer,
 | --- | --- | --- |
 | Web | A real browser driven by automation, fresh profile each run | Proxy between the browser and the internet |
 | Telegram | A separate Telegram user account through Telegram's API, link previews switched off | Not possible (traffic is inside Telegram); only canaries apply |
-| Extension | The same browser with one extension installed, on a stand-in chat page | Same proxy; shows what the extension sends out |
+| Extension | The same browser with one extension installed. Bait is typed on a stand-in chat page, and in the extension's own chat where that can be used | Same proxy; shows what the extension sends out |
 | Android (later) | An emulator with the app installed | Proxy plus app instrumentation |
 
 For Telegram, a control bot that we run ourselves receives bait too (W7). If that bait fires, the leak is not in the bot under test.
+
+Traffic capture sees only what leaves the test browser. What a tool's own server sends on to other companies is not visible; only canaries cover that.
+
+The extension adapter has two tests. The stand-in page test shows what the extension copies from a page the user is on, and needs no account. The own-chat test types bait into the extension's own chat panel; many extensions ask for an account first (PRD open decision 9).
 
 ## 5. Canary receivers
 
@@ -104,6 +108,8 @@ For Telegram, a control bot that we run ourselves receives bait too (W7). If tha
 | DNS name | A log of who looks the name up | Thinkst Canarytokens | Own DNS zone |
 
 Receivers hold no real data and make no outgoing connections.
+
+Free Canarytokens AWS keys can be recognised as bait without being used (RESEARCH.md section 3). The fake login does not have this weakness: nobody can tell it is bait without trying it, and trying it is the alarm.
 
 ## 6. Where things run
 
@@ -120,5 +126,5 @@ Open point: tests sent from a home connection show the home IP address to every 
 1. Bait is known to exactly three places: our protected store (the database and the saved traffic of that run), the one tool that received it, and the receiver that waits for it.
 2. The AI model that writes messages never sees bait (B5).
 3. The AI model that writes incident summaries reads only structured event data, never raw text returned by a tool.
-4. Public outputs are built only from findings that were published, plus test counts. A tool with an unpublished finding is shown as "Result pending".
+4. Public outputs are built only from findings that were published, plus test counts up to the board date (EVIDENCE-RULES.md section 3). An unpublished finding changes nothing on the board.
 5. The test browser has no personal accounts, no sync and no other extensions.

@@ -1,6 +1,6 @@
 # Research notes
 
-Last updated 2026-11-28. This file records what earlier work did, what is still open, and what can be reused.
+Last updated 2026-11-29. This file records what earlier work did, what is still open, and what can be reused.
 Every number below comes from the linked source. Nothing here was measured by this project.
 
 ## 1. Earlier work
@@ -83,6 +83,7 @@ A web search cannot prove nobody else is doing this.
 | Providers' own crawlers open links from prompts, some of them days later | Dragos | Need the "expected fetch" and "unclear" classes; a link alone is weak evidence |
 | A router forwarded traffic to an undisclosed company | Dragos | Report the whole chain when it can be seen |
 | Canarytokens AWS key alerts arrive 2 to 30 minutes late | https://docs.canarytokens.org/guide/aws-keys-token | Time matching must allow for delay |
+| Free Canarytokens AWS keys can be recognised without being used: the AWS account number can be read from the key ID, and the scanner TruffleHog carries a list of the Canarytokens accounts. Self-hosted and paid Canarytokens are not on that list | https://trufflesecurity.com/blog/canaries (2024-02-21) | A careful thief can skip these keys, so a silent AWS key means little. The fake login and, later, own AWS keys matter more |
 | Telegram bot operators receive messages in plain text | https://avelina.ai/blog/best-ai-chatbot-telegram-2026 | Telegram bots are a valid target |
 | Chat & Ask AI exposed 300 million messages | https://www.malwarebytes.com/blog/news/2026/02/ai-chat-app-leak-exposes-300-million-messages-tied-to-25-million-users | Wrapper apps matter, even if tested last |
 
@@ -90,6 +91,7 @@ A web search cannot prove nobody else is doing this.
 
 - The IMDEA GitHub artifacts: what exactly they contain.
 - A way to create Canarytokens in bulk on the free site. Not confirmed. Self-hosting exists: https://github.com/thinkst/canarytokens-docker
-- Whether attackers can recognise Canarytokens AWS keys without using them. If so, own AWS keys are needed later.
+- Whether AWS allows keys from an own account that are made to be leaked (see ETHICS-AND-LEGAL.md section 4). Own keys are the answer to the TruffleHog fact in section 3.
+- How many of the candidate extensions let their own chat be used without an account.
 - Chrome Web Store IDs and user counts for the UC Davis nine, and a list of at least ten further AI extensions.
 - The legal questions listed in ETHICS-AND-LEGAL.md.

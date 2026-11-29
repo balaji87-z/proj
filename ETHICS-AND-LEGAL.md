@@ -1,6 +1,6 @@
 # Ethics and legal
 
-Last updated 2026-11-28.
+Last updated 2026-11-29.
 
 This is not legal advice. It records the rules the project sets for itself and the legal questions found so far.
 A lawyer must check sections 3 and 4 before any tool is named in public.
@@ -27,13 +27,14 @@ A lawyer must check sections 3 and 4 before any tool is named in public.
 
 Limits: at most 10 messages per tool per day. A tool that blocks the test (login, CAPTCHA, payment or a bot block) is marked "Not testable" and left alone.
 Whether to also skip tools whose terms forbid automated use is an open legal question (section 4).
+Whether a browser extension that needs an account may be tested with one project account under the owner's real details is PRD open decision 9. Signing up means accepting the tool's terms by an explicit step, which makes the terms-of-service question in section 4 sharper.
 
 If other people's data is ever seen by accident (for example a tool shows another user's chat), it is not saved, and the maker is told at once.
 
 ## 3. Disclosure
 
 1. The maker gets a private evidence report: what was sent, when, what was used, from where. Only part of each bait value is shared, as Dragos did.
-2. Waiting period before the tool is named: 30 days proposed. 90 days is common for software bugs, and CERT-In's own policy aims to resolve reports within 120 days, so 30 days is on the short side. This is PRD open decision 2. During the waiting period the board shows "Result pending".
+2. Waiting period before the tool is named: 30 days proposed. 90 days is common for software bugs, and CERT-In's own policy aims to resolve reports within 120 days, so 30 days is on the short side. This is PRD open decision 2. During the waiting period nothing changes on the board for that tool, because the board runs behind by 7 days plus the waiting period (EVIDENCE-RULES.md section 3).
 3. If people are being harmed right now (stolen bait is in active use), the app store or platform is told at the same time as the maker.
 4. The maker's reply, or silence, is recorded and shown with the finding.
 5. A fix is recorded and shown.
