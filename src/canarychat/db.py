@@ -8,11 +8,17 @@ import re
 import sqlite3
 import stat
 import sys
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_VERSION = 4
-DEFAULT_PATH = Path("data") / "canarychat.sqlite"
+
+# Names the project folder where it cannot be told from the place of this code (project_dir).
+PROJECT_VARIABLE = "CANARYCHAT_PROJECT"
+PROJECT_NAME = "canarychat"
+DATA_FOLDER = "data"
+DATABASE_NAME = "canarychat.sqlite"
 
 TABLES = (
     "tool",
@@ -426,6 +432,70 @@ def utc_now() -> str:
     return utc_text(datetime.now(timezone.utc))
 
 
+class ProjectNotFound(RuntimeError):
+    """The project folder cannot be told. No file of the project was looked for, read or made."""
+
+
+def project_dir() -> Path:
+    """The folder of the project: the one that holds pyproject.toml, src/ and the private data folder.
+
+    It is found from the place of this code, never from the folder a command is started in, so every
+    command works on the same files wherever it is started. The variable CANARYCHAT_PROJECT names another
+    folder; it is needed only where this code runs as a copy outside its project folder. Whatever cannot
+    name one certain folder that exists raises ProjectNotFound: no other folder is used in its place.
+    """
+    named = os.environ.get(PROJECT_VARIABLE)
+    if named:
+        folder = Path(named)
+        if not folder.is_absolute():
+            # A path that starts in the current folder would name another folder from every folder.
+            raise ProjectNotFound(f"{PROJECT_VARIABLE} must be the full path of the project folder, and it is {named!r}")
+        if not folder.is_dir():
+            raise ProjectNotFound(f"{PROJECT_VARIABLE} names {named!r}, which is not a folder")
+        return folder.resolve()
+    folder = Path(__file__).resolve().parents[2]
+    try:
+        with open(folder / "pyproject.toml", "rb") as file:
+            name = tomllib.load(file).get("project", {}).get("name")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    if name != PROJECT_NAME:
+        raise ProjectNotFound(
+            f"this code is not in its project folder (it is in {Path(__file__).resolve().parent}), so the folder with "
+            f"the database cannot be told from it; set {PROJECT_VARIABLE} to the full path of the project folder"
+        )
+    return folder
+
+
+def data_dir() -> Path:
+    """The private folder of the project. Every file the commands keep is in it."""
+    return project_dir() / DATA_FOLDER
+
+
+def default_path() -> Path:
+    """The database of the project, the one every command uses."""
+    return data_dir() / DATABASE_NAME
+
+
+def stored_path(path: str | os.PathLike) -> str:
+    """The form in which the place of a file is stored: from the project folder on for a file inside it.
+
+    What is stored then names the same file from whatever folder a later command is started in, and still
+    does after the project folder is moved. A file outside the project folder is stored with its full path.
+    """
+    full = Path(path).resolve()
+    try:
+        return full.relative_to(project_dir()).as_posix()
+    except (ValueError, ProjectNotFound):
+        return str(full)
+
+
+def path_from_stored(text: str) -> Path:
+    """The file that a stored place names (stored_path)."""
+    path = Path(text)
+    return path if path.is_absolute() else project_dir() / path
+
+
 class UnsafeDatabase(RuntimeError):
     """A database file that already exists and is not this user's alone. It was not opened."""
 
@@ -458,8 +528,11 @@ def _refuse_shared(path: Path) -> None:
             )
 
 
-def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
+def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     """Open the database, creating the file and its tables on first use.
+
+    Without a path it is the database of the project (default_path), the same file from whatever folder
+    the program is started in.
 
     A file that already exists is used only if it is this user's alone: UnsafeDatabase is raised, and nothing
     is opened or changed, when other users can read or write it. A new file is made readable by its owner only.
@@ -468,7 +541,7 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     tables, fields and rules, and happens completely or not at all. If a step fails, the file is left
     as it was and is not kept open.
     """
-    path = Path(path)
+    path = default_path() if path is None else Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         # The file holds bait, so a new one is readable by its owner only.
@@ -510,9 +583,9 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PATH
     try:
+        target = Path(sys.argv[1]) if len(sys.argv) > 1 else default_path()
         connect(target).close()
-    except UnsafeDatabase as refused:
+    except (UnsafeDatabase, ProjectNotFound) as refused:
         sys.exit(f"Not opened: {refused}.")
     print(f"Database ready at {target} (schema version {SCHEMA_VERSION}, {len(TABLES)} tables)")

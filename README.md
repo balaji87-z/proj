@@ -79,4 +79,6 @@ uv run python -m canarychat.runner --recover  # stores the traffic of runs that 
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
 
+Every command works on the `data` folder of this project folder, in whatever folder it is started. Started elsewhere, for example with `uv run --project PROJECT-FOLDER python -m canarychat.reports`, it opens the same database and makes no file where it was started. Only a file that you name in a command (`FILE`) is read from the folder you are in. Where the code runs as a copy outside its project folder, the variable `CANARYCHAT_PROJECT` must hold the full path of the project folder; without it such a copy does nothing.
+
 Owner: Kavin Harish.

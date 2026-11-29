@@ -44,7 +44,7 @@ from canarychat.bait import BaitValue, store_bait
 from canarychat.classifier import SELF_TEST_WAIT, control_status, safety_stops, unrecorded_isolation_faults
 from canarychat.receivers import Alert, record_event, self_test_status
 
-SETUP_PATH = Path("data") / "canarytokens.toml"
+SETUP_FILE = "canarytokens.toml"
 TEMPLATE = Path(__file__).with_name("canarytokens.example.toml")
 RECEIVER = "canarytokens"
 # The free service gives links on this host. A self-hosted Canarytokens would be listed here.
@@ -98,21 +98,26 @@ class SetupError(Exception):
         super().__init__("; ".join(self.problems))
 
 
-def init(path: Path = SETUP_PATH) -> Path:
+def setup_path() -> Path:
+    """Where the setup file is kept: in the data folder of the project, wherever the program is started."""
+    return db.data_dir() / SETUP_FILE
+
+
+def init(path: Path | None = None) -> Path:
     """Write the setup file with no links in it, readable by its owner only. An existing file is never replaced."""
-    path = Path(path)
+    path = setup_path() if path is None else Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         file.write(TEMPLATE.read_text())
     return path
 
 
-def review(path: Path = SETUP_PATH, hosts: Iterable[str] | None = None) -> Review:
+def review(path: Path | None = None, hosts: Iterable[str] | None = None) -> Review:
     """Read the setup file and list everything that keeps it from being used.
 
     hosts are the hosts a link may be on; by default those of the free Canarytokens service.
     """
-    path = Path(path)
+    path = setup_path() if path is None else Path(path)
     try:
         mode = path.stat().st_mode
     except OSError:
@@ -193,7 +198,7 @@ def review(path: Path = SETUP_PATH, hosts: Iterable[str] | None = None) -> Revie
     return Review(usable, {name: tuple(texts) for name, texts in problems.items()}, tuple(found), memos)
 
 
-def load(path: Path = SETUP_PATH, hosts: Iterable[str] | None = None) -> tuple[Entry, ...]:
+def load(path: Path | None = None, hosts: Iterable[str] | None = None) -> tuple[Entry, ...]:
     """The seven links of a setup file that is complete; SetupError otherwise."""
     checked = review(path, hosts)
     if not checked.ready:
@@ -691,8 +696,8 @@ def _alert_command(path: Path) -> int:
         checked = review()
         unusable = None
         if _FILE in checked.problems:
-            unusable = f"the setup file {SETUP_PATH} cannot be used: {'; '.join(checked.problems[_FILE])}"
-        if not Path(db.DEFAULT_PATH).exists():
+            unusable = f"the setup file {setup_path()} cannot be used: {'; '.join(checked.problems[_FILE])}"
+        if not db.default_path().exists():
             raise AlertError(unusable or "there is no database yet, so no link is stored; run store first")
         conn = db.connect()
         try:
@@ -902,11 +907,19 @@ def _print_review(checked: Review, path: Path) -> None:
 
 
 def main(arguments: list[str]) -> int:
+    try:
+        return _command(arguments)
+    except db.ProjectNotFound as refused:
+        print(f"Nothing was done: {refused}.")
+        return 1
+
+
+def _command(arguments: list[str]) -> int:
     if arguments == ["init"]:
         try:
             path = init()
         except FileExistsError:
-            print(f"{SETUP_PATH} is already there and was not changed.")
+            print(f"{setup_path()} is already there and was not changed.")
             return 1
         print(f"Written: {path}, with no links in it, readable by you only. Next: CANARYTOKENS-SETUP.md.")
         return 0
@@ -923,7 +936,7 @@ def main(arguments: list[str]) -> int:
         return 2
 
     checked = review()
-    _print_review(checked, SETUP_PATH)
+    _print_review(checked, setup_path())
     if not checked.ready:
         count = sum(len(texts) for texts in checked.problems.values())
         print(f"Not ready: {count} thing(s) to put right. Nothing was stored and nothing was sent.")

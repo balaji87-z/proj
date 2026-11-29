@@ -460,7 +460,7 @@ def test_traffic_that_cannot_be_read_is_noted_on_a_run_that_was_sent(conn, tmp_p
     assert conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 0
     # Nothing could be read, so nothing says that this is the whole traffic of the run.
     assert (outcome.traffic_state, outcome.partial) == ("partial", True)
-    assert conn.execute("SELECT traffic, traffic_file FROM run").fetchone()[:] == ("partial", str(tmp_path / "damaged.flows"))
+    assert conn.execute("SELECT traffic, traffic_file FROM run").fetchone()[:] == ("partial", "damaged.flows")
 
 
 def test_a_proxy_that_stops_during_a_run_is_noted_on_the_run(conn, tmp_path, confdir, site):

@@ -543,7 +543,7 @@ def test_the_requests_of_a_cut_off_traffic_file_are_stored_and_marked_partial(tm
 
     assert (outcome.result, outcome.error, outcome.requests, outcome.traffic_state) == ("sent", TRAFFIC_CUT_OFF, 2, "partial")
     run = the_run(conn)
-    assert (run["result"], run["error"], run["traffic"], run["traffic_file"]) == ("sent", TRAFFIC_CUT_OFF, "partial", str(cut))
+    assert (run["result"], run["error"], run["traffic"], run["traffic_file"]) == ("sent", TRAFFIC_CUT_OFF, "partial", "cut.flows")
     assert [row["path"] for row in conn.execute("SELECT path FROM capture_flow ORDER BY id")] == ["/one", "/two"]
     assert fingerprint(cut) == before  # read, and left as it was
     assert "| Tests: complete | 0 |" in build_report(conn)
@@ -827,7 +827,7 @@ def test_a_run_that_had_ended_but_whose_requests_were_not_stored_gets_them_later
         run_test(conn, tool, StepsAdapter(), "hello", capture=SavedCapture(whole))
     monkeypatch.undo()
     left = the_run(conn)
-    assert (left["result"], left["error"], left["traffic"], left["traffic_file"]) == ("sent", None, None, str(whole))
+    assert (left["result"], left["error"], left["traffic"], left["traffic_file"]) == ("sent", None, None, "made/whole.flows")
     assert conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 0 and unstored_runs(conn) == [1]
 
     (recovered,) = recover_runs(conn)
@@ -1014,7 +1014,7 @@ def test_a_second_stop_is_obeyed_at_once_and_the_next_command_closes_the_run(tmp
 
     assert not isinstance(stopped.value, RunInterrupted)  # nothing was closed or stored
     left = the_run(conn)
-    assert (left["finished_at"], left["interrupted"], left["traffic"], left["traffic_file"]) == (None, None, None, str(whole))
+    assert (left["finished_at"], left["interrupted"], left["traffic"], left["traffic_file"]) == (None, None, None, "made/whole.flows")
     (recovered,) = recover_runs(conn)
     run = the_run(conn)
     assert (recovered.requests, run["result"], run["interrupted"], run["traffic"]) == (2, None, "program_ended", "partial")

@@ -356,9 +356,9 @@ def ready_folder(tmp_path, fake_sites, capsys):
     """A folder where every command has all it needs: stored links, today's self-test and its saved alert, an ownership list."""
     record_the_self_test(tmp_path)
     (tmp_path / "data" / "owners").mkdir()
-    (tmp_path / owners.LIST_PATH).write_text(json.dumps({"Example Ads Ltd": {"properties": ["ads.example"]}}))
+    owners.list_path().write_text(json.dumps({"Example Ads Ltd": {"properties": ["ads.example"]}}))
     capsys.readouterr()
-    return tmp_path / db.DEFAULT_PATH
+    return db.default_path()
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -372,7 +372,7 @@ def test_every_command_refuses_a_database_that_others_can_reach(ready_folder, fa
 
     assert code == 1
     assert f"is open to other users of this computer (its permissions are {mode:03o}), so it is not used" in output
-    assert f"chmod 600 {db.DEFAULT_PATH}" in output
+    assert f"chmod 600 {db.default_path()}" in output
     assert "Traceback" not in output
     assert ready_folder.read_bytes() == before and mode_of(ready_folder) == mode
     assert sorted(str(file) for file in ready_folder.parent.rglob("*")) == files  # no report, no traffic, nothing new

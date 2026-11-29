@@ -26,7 +26,11 @@ from canarychat.classifier import control_status, safety_stops
 from canarychat.owners import current_checks
 from canarychat.receivers import self_test_status
 
-REPORT_DIR = Path("data") / "reports"
+
+def report_dir() -> Path:
+    """Where the reports are written: in the data folder of the project, wherever the program is started."""
+    return db.data_dir() / "reports"
+
 
 # The classes that count as a leak (EVIDENCE-RULES.md section 2).
 LEAK_CLASSES = {"credential_use": "strong", "delayed_access": "weak"}
@@ -621,7 +625,8 @@ def _table(headers, rows):
     return [line(headers), line(["---"] * len(headers)), *[line(row) for row in rows]]
 
 
-def write_report(conn: sqlite3.Connection, folder: Path = REPORT_DIR) -> Path:
+def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
+    folder = report_dir() if folder is None else Path(folder)
     text = build_report(conn)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = folder / f"experiment-{db.utc_now()[:10]}.md"
@@ -634,7 +639,7 @@ def write_report(conn: sqlite3.Connection, folder: Path = REPORT_DIR) -> Path:
 if __name__ == "__main__":
     try:
         connection = db.connect()
-    except db.UnsafeDatabase as refused:
+    except (db.UnsafeDatabase, db.ProjectNotFound) as refused:
         sys.exit(f"No report was written: {refused}.")
     written = write_report(connection)
     connection.close()

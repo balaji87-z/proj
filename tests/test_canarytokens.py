@@ -665,7 +665,7 @@ def test_the_self_test_command_records_the_saved_email_once_and_prints_nothing_s
 
     assert canarytokens.main(["self-test"]) == 2 and "self-test FILE" in capsys.readouterr().out
     assert canarytokens.main(["self-test", mail]) == 1
-    assert "Not recorded: the setup file data/canarytokens.toml cannot be used: it does not exist" in capsys.readouterr().out
+    assert f"Not recorded: the setup file {tmp_path / 'data' / 'canarytokens.toml'} cannot be used: it does not exist" in capsys.readouterr().out
     write_setup(tmp_path / "data")
     assert canarytokens.main(["self-test", mail]) == 1
     assert "there is no database yet" in capsys.readouterr().out

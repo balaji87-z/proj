@@ -40,10 +40,14 @@ from typing import NamedTuple
 from canarychat import db
 from canarychat.capture import site_of
 
-OWNERS_DIR = Path("data") / "owners"
-LIST_PATH = OWNERS_DIR / "tracker-radar-entity-map.json"
+LIST_FILE = "tracker-radar-entity-map.json"
 LIST_URL = "https://raw.githubusercontent.com/duckduckgo/tracker-radar/main/build-data/generated/entity_map.json"
 LIST_NAME = "DuckDuckGo Tracker Radar entity map"
+
+
+def list_path() -> Path:
+    """Where the fetched list is kept: in the data folder of the project, wherever the program is started."""
+    return db.data_dir() / "owners" / LIST_FILE
 
 
 class OwnerListError(Exception):
@@ -87,9 +91,9 @@ class OwnerList:
         return cls(sites, len(entities), f"{LIST_NAME}, SHA-256 {hashlib.sha256(data).hexdigest()}")
 
     @classmethod
-    def load(cls, path: Path = LIST_PATH) -> "OwnerList":
+    def load(cls, path: Path | None = None) -> "OwnerList":
         try:
-            text = Path(path).read_bytes()
+            text = (list_path() if path is None else Path(path)).read_bytes()
         except OSError as failure:
             raise OwnerListError(f"the ownership list cannot be read: {type(failure).__name__}") from failure
         return cls.parse(text)
@@ -290,12 +294,12 @@ def _verify(conn, row, owners) -> tuple[str, int] | None:
     return None
 
 
-def fetch(path: Path = LIST_PATH, url: str = LIST_URL, timeout: float = 60.0) -> OwnerList:
+def fetch(path: Path | None = None, url: str = LIST_URL, timeout: float = 60.0) -> OwnerList:
     """Download the ownership list. A download that is not an entity map leaves the list in place untouched.
 
     Next to the list, a small file records where it came from, when, and its SHA-256.
     """
-    path = Path(path)
+    path = list_path() if path is None else Path(path)
     with urllib.request.urlopen(url, timeout=timeout) as response:
         data = response.read()
     owners = OwnerList.parse(data)
@@ -316,13 +320,21 @@ def fetch(path: Path = LIST_PATH, url: str = LIST_URL, timeout: float = 60.0) ->
 
 
 def main(arguments: list[str]) -> int:
+    try:
+        return _command(arguments)
+    except db.ProjectNotFound as refused:
+        print(f"Nothing was done: {refused}.")
+        return 1
+
+
+def _command(arguments: list[str]) -> int:
     if arguments == ["fetch"]:
         try:
             owners = fetch()
         except (OwnerListError, OSError) as failure:
             print(f"The ownership list was not fetched: {failure}")
             return 1
-        print(f"Ownership list saved to {LIST_PATH}: {owners.entities} companies, {len(owners.sites)} sites")
+        print(f"Ownership list saved to {list_path()}: {owners.entities} companies, {len(owners.sites)} sites")
         return 0
     command, values = (arguments[0], arguments[1:]) if arguments else ("", [])
     try:

@@ -319,7 +319,7 @@ def _crashed(adapter: Adapter) -> bool:
 def _note_traffic_file(conn: sqlite3.Connection, run_id: int, path: Path | None) -> None:
     if path is not None:
         with conn:
-            conn.execute("UPDATE run SET traffic_file = ? WHERE id = ? AND traffic_file IS NULL", (str(path), run_id))
+            conn.execute("UPDATE run SET traffic_file = ? WHERE id = ? AND traffic_file IS NULL", (db.stored_path(path), run_id))
 
 
 class _AlreadyStored(Exception):
@@ -358,7 +358,7 @@ def _store_traffic(
             marked = conn.execute(
                 "UPDATE run SET traffic = ?, traffic_file = coalesce(traffic_file, ?), error = ? "
                 "WHERE id = ? AND traffic IS NULL",
-                (judged, str(path), error, run_id),
+                (judged, db.stored_path(path), error, run_id),
             ).rowcount
             if not marked:
                 raise _AlreadyStored()
@@ -436,7 +436,7 @@ def recover_runs(conn: sqlite3.Connection, owners: OwnerList | None = None) -> l
     )
     recovered = []
     for row in conn.execute(f"{unstored} ORDER BY run.id").fetchall():
-        path, error = Path(row["traffic_file"]), row["error"]
+        path, error = db.path_from_stored(row["traffic_file"]), row["error"]
         try:
             with at_rest(path):
                 # Nothing else works on the file, so the run is not running: whatever started it is gone.
@@ -561,7 +561,7 @@ def _recover_first(conn: sqlite3.Connection) -> list[Recovered]:
 
 
 def _recover_command() -> int:
-    if not Path(db.DEFAULT_PATH).exists():
+    if not db.default_path().exists():
         print("There is no database yet, so no run was left unfinished.")
         return 0
     try:
@@ -633,7 +633,7 @@ def _bait_command(send: bool, names: list[str]) -> int:
     if not checked.ready:
         print("The Canarytokens setup is not ready: uv run python -m canarychat.canarytokens check")
         return 1
-    if not Path(db.DEFAULT_PATH).exists():
+    if not db.default_path().exists():
         print("There is no database yet, so no link is stored: uv run python -m canarychat.canarytokens store")
         return 1
     try:
@@ -699,6 +699,9 @@ def main(names: list[str]) -> int:
     with _signals_stop_like_ctrl_c():
         try:
             return _command(names)
+        except db.ProjectNotFound as refused:
+            print(f"Nothing was done: {refused}.")
+            return 1
         except RunInterrupted as stopped:
             _say_interrupted(stopped.outcome)
         except KeyboardInterrupt:

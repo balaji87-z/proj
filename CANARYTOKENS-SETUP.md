@@ -40,6 +40,8 @@ A link proves something only while it exists in exactly the places we know about
 
 No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens. Step 7 is the one that contacts the websites.
 
+Type the commands in the project folder. The commands find the `data` folder of the project from any folder, but the file names you type yourself in steps 5 and 6 (`data/alerts/...`) are read from the folder you are in.
+
 1. Write the empty file:
 
    ```

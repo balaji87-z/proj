@@ -39,8 +39,16 @@ from mitmproxy.exceptions import FlowReadException
 
 from canarychat import db
 
-TRAFFIC_DIR = Path("data") / "traffic"
-CONF_DIR = Path("data") / "mitmproxy"
+
+def traffic_dir() -> Path:
+    """Where the traffic files are saved: in the data folder of the project, wherever the program is started."""
+    return db.data_dir() / "traffic"
+
+
+def conf_dir() -> Path:
+    """Where the proxy keeps its own certificate and settings."""
+    return db.data_dir() / "mitmproxy"
+
 
 # The Public Suffix List that comes inside the tldextract package. Without these settings tldextract
 # would fetch a newer list from the internet and keep a copy in the user's home folder.
@@ -96,9 +104,9 @@ def at_rest(path: Path) -> Iterator[None]:
 class Capture:
     """The proxy for one test. start() gives the address the browser must use; stop() gives the saved file."""
 
-    def __init__(self, folder: Path = TRAFFIC_DIR, confdir: Path = CONF_DIR, options: Iterable[str] = ()):
-        self.folder = Path(folder)
-        self.confdir = Path(confdir)
+    def __init__(self, folder: Path | None = None, confdir: Path | None = None, options: Iterable[str] = ()):
+        self.folder = traffic_dir() if folder is None else Path(folder)
+        self.confdir = conf_dir() if confdir is None else Path(confdir)
         self.options = tuple(options)  # extra mitmproxy settings, each as "name=value"
         self.path: Path | None = None
         # True after stop() when the proxy was no longer running: what it saved may not be the whole run.

@@ -70,7 +70,7 @@ Still open after the review:
 - Done since, see the self-test day below: the self-test alarm was not tied to a day, and the time in an alert was read as UTC whatever zone it named.
 - The alert email is trusted as saved: its sender is not checked.
 - Done since, see the database file below: a database file that already existed and that others could read was not refused. Only a new file was made private.
-- Every command works in the `data` folder of the folder it is started in. Started from another folder, it makes a new, empty database there.
+- Done since, see the project folder below: every command worked in the `data` folder of the folder it was started in. Started from another folder, it made a new, empty database there.
 - Done since, see interrupted runs below: a run that was interrupted by hand kept its traffic file, but its requests were not stored with the run.
 - Requests that a page sends on a way around the proxy (WebRTC) are not captured. For the message itself this shows as a test whose link was not found.
 - Nothing was run against a real website, and no real alert email of Canarytokens has been read.
@@ -170,10 +170,32 @@ Still open:
 - A run that was killed outright is closed only when the next command of the runner is started. Until then the report shows it as never finished, with its requests not stored, and names the command.
 - A run from before this change that never finished has no traffic file on record. Its file, if there is one, is not stored: which file belongs to which run was not recorded then.
 - Traffic that a later command stored is always partial, also when the run itself had ended well and only the storing was cut short. Nothing recorded that its capture was whole.
-- The traffic file is named in the database as the command saw it, relative to the folder the command was started in. A command started in another folder does not find it, and says so.
+- Done since, see the project folder below: the traffic file was named in the database as the command saw it, from the folder the command was started in. A command started in another folder did not find it.
 - The lock on the traffic file is the kind macOS and Linux offer for a local disk. On a network disk it may not hold.
 - A proxy that is killed outright loses the requests it had not written yet. It writes each request when its answer is complete.
 - The report itself stores nothing. A run that was left unfinished stays so until a command of the runner is started.
+
+The project folder, fixed on 2026-11-29. Every command now works on the same database, in whatever folder it is started. Tried with files in a test folder, stand-in websites, a page served from this machine and made-up links only.
+
+Fixed:
+
+- Before, every command looked for the `data` folder in the folder it was started in. Started anywhere else, it did not find the database and made a new, empty one there, without a word. The setup file, the ownership list, the traffic and the reports were looked for and written in the wrong place in the same way. Now the `data` folder is always the one in the project folder, and the project folder is found from the place of the code, not from the folder of the terminal.
+- This is decided in one place (`project_dir` in `db.py`), and every file a command keeps is found through it: the database, the setup file, the traffic files, the proxy's own files, the ownership list and the reports. So every command has it: the database command, the commands for the links and the alerts, the plan, sending bait, the check without bait, closing unfinished runs, the four commands for owners, and the report.
+- A command that needs a database that is already there (the plan, sending bait, recording an alert, closing unfinished runs) says so when the project has none, as before, and makes none anywhere.
+- A command prints the full path of each file it names, so what it says holds in any folder, and so does the `chmod 600` line of a refusal.
+- The traffic file of a run is written into the database from the project folder on (`data/traffic/run-1.flows`), the form older databases already hold, and is read from the project folder too. A run that was left unfinished is closed by a command started in any folder, and the record still holds when the project folder is moved. A traffic file outside the project folder is recorded with its full path.
+- Where the code runs as a copy outside its project folder, for example installed into another project, the folder cannot be told from the code. No command guesses then: it says so, makes nothing, and names the variable `CANARYCHAT_PROJECT`, which takes the full path of the project folder. A value that is not a full path, or that is not a folder that exists, is refused the same way, so a mistyped name does not end in a new database either.
+- A file that a person names in a command, such as a saved alert email, is still read from the folder the command is started in, as with any command.
+- The tests used to stay away from real data by starting in a test folder. Now every test gets a project folder of its own, and the test run fails if the `data` folder of the checkout changed while it ran.
+
+Tests cover: the project folder as found from five current folders; a project folder that is named, named with an empty value, named from the current folder on (five forms), mistyped, and named as a file; each of twelve commands refused when the project folder cannot be told, with the stand-in websites never opened; each of the same twelve commands started in another folder, with every database file it opens seen to be the one of the project and nothing made where it was started; a link sent by a command in one folder and found used by a command in a second, and an owner recorded in a third and taken back in a fourth; a copy of the code in a project folder of its own, with five commands started as programs eight times in seven folders, among them a folder that already holds a `data` folder with a database from the old way, which stays untouched; the code copied into the folder of another project, where seven commands make nothing until the folder is named; and a run left unfinished by a command in one folder, closed from its traffic file by a command in another.
+
+Still open:
+
+- Each copy of the repository is a project folder of its own, with its own `data` folder. A command works on the data of the copy whose code it runs.
+- A database that an earlier command made in another folder by mistake stays where it is. Nothing looks for it, and nothing joins it with the database of the project.
+- The variable is read by each command when it starts. Two terminals in which it differs work on two databases, and nothing records which folder a database belongs to.
+- The report, the owner commands and the check without bait still make an empty database when the project has none. It is now always the one in the project folder.
 
 ## Release 2: version 0.1 (websites)
 
@@ -194,7 +216,7 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 
 | Task | State |
 | --- | --- |
-| 1. Database | Built. Version 2 added the owner checks, version 3 the safety stop and version 4 the record of how a run ended and how much of its traffic is stored; an older database is brought up to date when it is opened. An update that fails leaves the file as it was and usable |
+| 1. Database | Built. Version 2 added the owner checks, version 3 the safety stop and version 4 the record of how a run ended and how much of its traffic is stored; an older database is brought up to date when it is opened. An update that fails leaves the file as it was and usable. Every command opens the one database of the project folder, in whatever folder it is started |
 | 2. Bait maker | Partly: bait can be stored, the seven hand-made links of release 1 can be checked and stored from a private file, and each website's own link is put into a hand-written message; nothing makes the values yet, and no AI model writes the messages |
 | 3. Web adapter | Partly: the adapter and 5 of 20 sites. It can send a message with bait, which the runner saves; it checks the page before the bait is given to it, and types only into a box that belongs to a page of the tested website. No bait has been sent to a real site |
 | 4. Traffic capture | Built for website runs: every request is saved, searched for the bait and for all other stored bait, labelled first party or third party against the website being tested, and given an owner where one can be verified. The owner comes from an exact match of the host's registered name in the DuckDuckGo Tracker Radar entity list, or from the tool record for the tool's own site; in every other case it stays unknown. The report counts traffic as verified only when the owner is known and is not the tool's own, and only for a tool whose own operator is verified: a check that stands names the owner of the tool's own site. For a site the list does not know, a person can record the owner together with where it was verified, correct that record with a new one, or take it back. Every stored owner points to the record of how it was verified (the copy of the list, the tool record, or the person's source); the database refuses an owner without one, and a name without one, or one that was taken back, is shown as unknown and never counts. Open: a way for a person to overrule an entry of the list that is wrong; who made a manual check is not stored, because the project has one owner; a person still confirms the owner before any claim |

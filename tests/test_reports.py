@@ -626,7 +626,7 @@ def test_the_report_command_writes_a_private_report_into_the_data_folder(tmp_pat
     assert [path.name for path in written] == [f"experiment-{db.utc_now()[:10]}.md"]
     assert stat.S_IMODE(written[0].stat().st_mode) == 0o600
     assert done.stdout.startswith("# CanaryChat experiment report") and "No traffic has been captured." in done.stdout
-    assert done.stdout.rstrip().endswith(f"Written to {Path('data') / 'reports' / written[0].name}")
+    assert done.stdout.rstrip().endswith(f"Written to {written[0]}")
 
 
 def test_without_traffic_the_report_says_so(conn):

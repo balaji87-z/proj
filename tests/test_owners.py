@@ -434,7 +434,7 @@ def test_a_stored_request_without_a_host_name_stays_unknown(conn):
 def test_the_fetch_command_saves_the_list_or_says_why_it_could_not(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "source.json"
-    monkeypatch.setattr(owners, "fetch", lambda: fetch(owners.LIST_PATH, url=source.as_uri()))
+    monkeypatch.setattr(owners, "fetch", lambda: fetch(owners.list_path(), url=source.as_uri()))
 
     assert owners.main(["fetch"]) == 1
     assert "The ownership list was not fetched:" in capsys.readouterr().out
@@ -446,7 +446,7 @@ def test_the_fetch_command_saves_the_list_or_says_why_it_could_not(tmp_path, mon
 
     source.write_text(json.dumps(ENTITY_MAP))
     assert owners.main(["fetch"]) == 0
-    assert f"Ownership list saved to {owners.LIST_PATH}: 5 companies, 8 sites" in capsys.readouterr().out
+    assert f"Ownership list saved to {owners.list_path()}: 5 companies, 8 sites" in capsys.readouterr().out
     assert OwnerList.load().sites == LIST.sites
 
 
@@ -479,8 +479,8 @@ def test_the_label_command_fills_in_the_stored_requests(tmp_path, monkeypatch, c
     assert "the ownership list cannot be read" in capsys.readouterr().out
     assert not (tmp_path / "data").exists()
 
-    owners.LIST_PATH.parent.mkdir(parents=True)
-    owners.LIST_PATH.write_text(json.dumps(ENTITY_MAP))
+    owners.list_path().parent.mkdir(parents=True)
+    owners.list_path().write_text(json.dumps(ENTITY_MAP))
     conn = db.connect()
     add_run(conn, add_tool(conn), ["px.ads.example", "tracker.invalid"])
 
