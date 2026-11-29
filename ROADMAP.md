@@ -36,7 +36,7 @@ Goal: prove the method works end to end at the smallest size.
 Check: for each of the 5 sites, a list of the companies its page sent the message to; the self-test alarm arrived; the control link stayed silent.
 Needs from the owner: an email address where alarms are sent.
 
-State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and traffic capture is not built (steps 3 and 4). The web adapter sent a question with no bait to each of the 5 sites and read the answer.
+State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3). The web adapter sent a question with no bait to each of the 5 sites with traffic capture on, and read the answer.
 
 ## Release 2: version 0.1 (websites)
 
@@ -60,7 +60,7 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 | 1. Database | Built |
 | 2. Bait maker | Partly: bait can be stored; nothing makes the values yet |
 | 3. Web adapter | Partly: the adapter and 5 of 20 sites; it does not send bait or save the message yet |
-| 4. Traffic capture | Not started |
+| 4. Traffic capture | Partly: every request of a browser run is saved and searched for the bait; first party and third party labels are missing |
 | 5. Receivers and matcher | Partly: an alert in hand is recorded and traced to its tool; no real receiver is connected |
 | 6. Classifier | Partly: control alarm, self-test and the control checks; the other six classes and the result levels are missing |
 | 7. Daily runs | Partly: the daily limit and the recording of failed and blocked runs; no schedule, retry or breakage report |

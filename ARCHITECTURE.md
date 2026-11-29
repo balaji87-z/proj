@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, and the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. Traffic capture is not built, so every website test so far is incomplete.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -97,6 +97,17 @@ For Telegram, a control bot that we run ourselves receives bait too (W7). If tha
 A run ends in one of three results. "Sent": the message went out and an answer came back. "Blocked": a login or a bot check stopped it; nothing is done to get past it. "Failed": anything else, such as a changed page or no answer.
 
 Traffic capture sees only what leaves the test browser. What a tool's own server sends on to other companies is not visible; only canaries cover that.
+
+How capture works for a browser run:
+
+1. The runner starts one mitmproxy process for the test, listening on this machine only. If it cannot start, nothing is sent.
+2. The test browser is started with that proxy, so every request goes through it, HTTPS included. The proxy signs each site with its own certificate; the test browser accepts that, and the proxy still checks each site's real certificate.
+3. When the browser has closed, the proxy is stopped. The full traffic of the test is in one file, `data/traffic/run-<run ID>.flows`.
+4. One capture_flow record is stored per request: time, method, host, path, and where to find the full request in the file.
+5. Each request is searched for the bait: in the address, the headers, the body and the messages the browser sent on a WebSocket. The bait is found as it is, URL-encoded, escaped as in JSON, or in base64. Bait that was encoded another way, encrypted or split up is not found, so "not seen" is weaker than "seen".
+
+The proxy keeps its certificate and settings in `data/mitmproxy/`. Nothing outside the project folder is read or changed: no system proxy, no system certificate store.
+Not captured: a connection that is not HTTP, HTTPS or WebSocket. The browser's own background requests are captured along with the page's.
 
 The extension adapter has two tests. The stand-in page test shows what the extension copies from a page the user is on, and needs no account. The own-chat test types bait into the extension's own chat panel; many extensions ask for an account first (PRD open decision 9).
 

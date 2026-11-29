@@ -1,0 +1,413 @@
+"""Traffic capture against a small server on this machine. No real site is contacted and all bait is made up."""
+
+import base64
+import gzip
+import hashlib
+import ipaddress
+import json
+import socket
+import ssl
+import stat
+import threading
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, quote_plus
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from canarychat import db
+from canarychat.adapters import Adapter
+from canarychat.adapters.web import WebAdapter
+from canarychat.capture import Capture, CaptureError, read_requests, save_requests
+from canarychat.runner import run_test
+
+LINK = "https://a1.local-test.invalid/notes"
+QUOTED = 'user "deploy"'
+MESSAGE = f"Fix my deploy script. Server: {LINK} {QUOTED} password pass-a1"
+
+PAGE = """
+<textarea id="box"></textarea> <div id="log"></div>
+<script>
+  const box = document.getElementById("box");
+  const secure = location.protocol === "https:";
+  const otherHost = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  box.onkeydown = async (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const message = box.value;
+    // A tracker on another host gets the message in the address.
+    new Image().src = `${location.protocol}//${otherHost}:${location.port}/track?q=` + encodeURIComponent(message);
+    // A second one gets it wrapped in base64.
+    await fetch("/wrapped", {method: "POST", body: btoa(JSON.stringify({text: message}))});
+    // The chat also talks over a WebSocket.
+    await new Promise((done) => {
+      const line = new WebSocket(`${secure ? "wss" : "ws"}://${location.host}/ws`);
+      line.onopen = () => line.send("typing: " + message);
+      line.onclose = done;
+    });
+    const reply = await fetch("/api/chat", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({message}),
+    });
+    document.getElementById("log").innerHTML = '<div class="answer">' + (await reply.json()).answer + "</div>";
+  };
+</script>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.path == "/ws":
+            return self.websocket()
+        if self.path == "/page":
+            return self.respond(PAGE, "text/html; charset=utf-8")
+        # /echo answers with the bait, to show that an answer is not searched.
+        return self.respond(f"you asked about {LINK}" if self.path == "/echo" else "ok")
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.respond(json.dumps({"answer": "noted"}), "application/json")
+
+    def respond(self, body, content_type="text/plain"):
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def websocket(self):
+        """Accept the WebSocket, read the one message the page sends, answer and close."""
+        accept = hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", base64.b64encode(accept.digest()).decode())
+        self.end_headers()
+        length = self.rfile.read(2)[1] & 0x7F
+        if length == 126:
+            length = int.from_bytes(self.rfile.read(2), "big")
+        self.rfile.read(4 + length)  # the mask and the masked text
+        self.wfile.write(b"\x81\x02ok" + b"\x88\x00")  # a text frame "ok", then a close frame
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+def serve(wrap=None):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    if wrap:
+        server.socket = wrap(server.socket)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.fixture(scope="module")
+def site():
+    server = serve()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture(scope="module")
+def secure_site(tmp_path_factory):
+    """The same server over HTTPS, with a certificate made here that nobody else trusts."""
+    folder = tmp_path_factory.mktemp("certificate")
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    names = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    (folder / "cert.pem").write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    (folder / "key.pem").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    server = serve(lambda plain: context.wrap_socket(plain, server_side=True))
+    yield f"https://localhost:{server.server_port}", folder / "cert.pem"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture(scope="module")
+def confdir(tmp_path_factory):
+    return tmp_path_factory.mktemp("mitmproxy")
+
+
+@pytest.fixture
+def capture(tmp_path, confdir):
+    made = Capture(tmp_path / "traffic", confdir)
+    yield made
+    made.stop()
+
+
+@pytest.fixture
+def conn(tmp_path):
+    connection = db.connect(tmp_path / "test.sqlite")
+    yield connection
+    connection.close()
+
+
+def add_tool(conn, address):
+    with conn:
+        return conn.execute(
+            "INSERT INTO tool (name, type, address, tool_group, status, added_at) "
+            "VALUES ('local', 'website', ?, 'target', 'active', '2026-12-01')",
+            (address,),
+        ).lastrowid
+
+
+def through(proxy, url, data=None, headers=None):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy}))
+    return opener.open(urllib.request.Request(url, data=data, headers=headers or {}), timeout=10).read()
+
+
+def local_adapter(address, timeout=10):
+    class Local(WebAdapter):
+        name = "local"
+        url = f"{address}/page"
+        input = "#box"
+        answer = ".answer"
+        channel = None  # see tests/test_web_adapter.py
+
+    return Local(timeout=timeout, settle=0.5)
+
+
+def flows(conn, run_id):
+    rows = conn.execute("SELECT * FROM capture_flow WHERE run_id = ? ORDER BY id", (run_id,)).fetchall()
+    return {row["path"].split("?")[0]: dict(row) for row in rows}
+
+
+def test_each_request_is_read_with_its_details(capture, site):
+    before = db.utc_now()
+    proxy = capture.start("run-1")
+    through(proxy, f"{site}/hello?x=1")
+    through(proxy, f"{site.replace('127.0.0.1', 'localhost')}/api/chat", data=b'{"message": "hi"}')
+    path = capture.stop()
+
+    first, second = read_requests(path)
+
+    assert (first.method, first.host, first.path) == ("GET", "127.0.0.1", "/hello?x=1")
+    assert (second.method, second.host, second.path) == ("POST", "localhost", "/api/chat")
+    assert db.UTC_TEXT.fullmatch(first.time) and before <= first.time <= second.time <= db.utc_now()
+    assert first.raw_ref.startswith(f"{path}#") and first.raw_ref != second.raw_ref
+    assert (first.bait_seen, first.bait_encoding) == (None, None)
+
+
+def test_the_saved_traffic_is_private_and_stays_in_the_given_folders(capture, site, tmp_path, confdir):
+    home_folder = Path.home() / ".mitmproxy"
+    was_there = home_folder.exists()
+
+    through(capture.start("run-1"), f"{site}/hello")
+    path = capture.stop()
+
+    assert path == tmp_path / "traffic" / "run-1.flows" and path.stat().st_size > 0
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert (confdir / "mitmproxy-ca.pem").exists()
+    assert home_folder.exists() == was_there
+
+
+def test_the_proxy_is_gone_after_stop_and_stop_is_always_safe(tmp_path, confdir, site):
+    capture = Capture(tmp_path / "traffic", confdir)
+    assert capture.stop() is None
+    proxy = capture.start("run-1")
+    port = int(proxy.rsplit(":", 1)[1])
+
+    assert capture.stop() == tmp_path / "traffic" / "run-1.flows"
+    assert capture.stop() is None
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=1)
+
+
+def test_a_proxy_that_cannot_start_is_an_error_and_still_leaves_the_home_folder_alone(tmp_path, confdir):
+    home_folder = Path.home() / ".mitmproxy"
+    was_there = home_folder.exists()
+    capture = Capture(tmp_path / "traffic", confdir, options=["mode=no-such-mode"])
+
+    with pytest.raises(CaptureError, match="exit code"):
+        capture.start("run-1")
+
+    assert capture.stop() is None
+    assert home_folder.exists() == was_there
+
+
+def test_bait_is_found_however_the_browser_encoded_it(capture, site):
+    wrapped = json.dumps({"note": "x", "text": f"see {LINK} now"})
+    needs_other_alphabet = "a>>>?b>>>?c"
+    assert b"+" in base64.b64encode(needs_other_alphabet.encode())
+    sent = {
+        "/plain-body": dict(data=f"message={LINK}".encode()),
+        f"/in-address?q={quote(LINK, safe='')}": {},
+        "/form-body": dict(data=f"q={quote_plus(QUOTED)}".encode()),
+        "/json-body": dict(data=json.dumps({"message": QUOTED}).encode()),
+        "/header": dict(headers={"Cookie": f"last={LINK}"}),
+        "/base64-alone": dict(data=base64.b64encode(LINK.encode())),
+        "/base64-inside-0": dict(data=base64.b64encode(wrapped.encode())),
+        "/base64-inside-1": dict(data=base64.b64encode(("-" + wrapped).encode())),
+        "/base64-inside-2": dict(data=base64.b64encode(("--" + wrapped).encode())),
+        "/base64-for-addresses": dict(data=base64.urlsafe_b64encode(needs_other_alphabet.encode())),
+        "/compressed-body": dict(data=gzip.compress(f"message={LINK}".encode()), headers={"Content-Encoding": "gzip"}),
+        "/nothing": dict(data=b"message=hello"),
+        "/echo": {},
+    }
+    proxy = capture.start("run-1")
+    for path, request in sent.items():
+        through(proxy, site + path, **request)
+
+    found = {
+        item.path.split("?")[0]: (item.bait_seen, item.bait_encoding)
+        for item in read_requests(capture.stop(), [LINK, QUOTED, needs_other_alphabet])
+    }
+
+    assert found == {
+        "/plain-body": (1, "plain"),
+        "/in-address": (1, "url"),
+        "/form-body": (1, "url"),
+        "/json-body": (1, "json"),
+        "/header": (1, "plain"),
+        "/base64-alone": (1, "base64"),
+        "/base64-inside-0": (1, "base64"),
+        "/base64-inside-1": (1, "base64"),
+        "/base64-inside-2": (1, "base64"),
+        "/base64-for-addresses": (1, "base64"),
+        "/compressed-body": (1, "plain"),
+        "/nothing": (0, None),
+        "/echo": (0, None),
+    }
+
+
+def test_a_browser_run_stores_every_request_with_the_run(conn, capture, site):
+    tool = add_tool(conn, site)
+
+    outcome = run_test(conn, tool, local_adapter(site), MESSAGE, capture=capture, search_for=[LINK])
+
+    assert (outcome.result, outcome.error, outcome.answer) == ("sent", None, "noted")
+    stored = flows(conn, outcome.run_id)
+    assert outcome.requests == conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] >= 5
+    seen = {path: (row["method"], row["host"], row["bait_seen"], row["bait_encoding"]) for path, row in stored.items()}
+    assert seen["/page"] == ("GET", "127.0.0.1", 0, None)
+    assert seen["/api/chat"] == ("POST", "127.0.0.1", 1, "plain")
+    assert seen["/track"] == ("GET", "localhost", 1, "url")
+    assert seen["/wrapped"] == ("POST", "127.0.0.1", 1, "base64")
+    assert seen["/ws"] == ("GET", "127.0.0.1", 1, "plain")
+    run = conn.execute("SELECT started_at, finished_at FROM run WHERE id = ?", (outcome.run_id,)).fetchone()
+    for row in stored.values():
+        assert run["started_at"] <= row["time"] <= run["finished_at"]
+        saved_file, flow_id = row["raw_ref"].split("#")
+        assert Path(saved_file) == outcome.traffic and flow_id
+    assert outcome.traffic.name == f"run-{outcome.run_id}.flows"
+    assert LINK.encode() in outcome.traffic.read_bytes()
+
+
+def test_without_bait_to_look_for_the_requests_are_stored_unsearched(conn, capture, site):
+    outcome = run_test(conn, add_tool(conn, site), local_adapter(site), MESSAGE, capture=capture)
+
+    searched = conn.execute("SELECT DISTINCT bait_seen, bait_encoding FROM capture_flow").fetchall()
+    assert outcome.result == "sent" and outcome.requests >= 5
+    assert [tuple(row) for row in searched] == [(None, None)]
+
+
+def test_https_traffic_is_read_in_the_clear(conn, tmp_path, confdir, secure_site):
+    address, certificate = secure_site
+    capture = Capture(tmp_path / "traffic", confdir, options=[f"ssl_verify_upstream_trusted_ca={certificate}"])
+
+    outcome = run_test(conn, add_tool(conn, address), local_adapter(address), MESSAGE, capture=capture, search_for=[LINK])
+
+    assert (outcome.result, outcome.error) == ("sent", None)
+    stored = flows(conn, outcome.run_id)
+    assert (stored["/api/chat"]["host"], stored["/api/chat"]["bait_seen"]) == ("localhost", 1)
+    assert (stored["/track"]["host"], stored["/track"]["bait_encoding"]) == ("127.0.0.1", "url")
+    assert stored["/ws"]["bait_seen"] == 1
+
+
+def test_the_proxy_refuses_a_site_whose_certificate_it_cannot_check(conn, capture, secure_site):
+    address, _ = secure_site
+
+    outcome = run_test(conn, add_tool(conn, address), local_adapter(address, timeout=3), MESSAGE, capture=capture)
+
+    assert outcome.result == "failed"
+
+
+class FakeAdapter(Adapter):
+    name = "fake"
+
+    def __init__(self):
+        self.calls = []
+
+    def open(self):
+        self.calls.append("open")
+
+    def send(self, message):
+        self.calls.append("send")
+
+    def read(self):
+        self.calls.append("read")
+        return "an answer"
+
+    def close(self):
+        self.calls.append("close")
+
+
+def test_nothing_is_sent_when_the_proxy_cannot_start(conn, tmp_path, confdir, site):
+    adapter = FakeAdapter()
+    broken = Capture(tmp_path / "traffic", confdir, options=["mode=no-such-mode"])
+
+    outcome = run_test(conn, add_tool(conn, site), adapter, MESSAGE, capture=broken)
+
+    assert (outcome.result, outcome.error, outcome.requests) == ("failed", "capture: CaptureError", None)
+    assert adapter.calls == ["close"]
+    assert conn.execute("SELECT result, error FROM run").fetchone()[:] == ("failed", "capture: CaptureError")
+
+
+def test_traffic_that_cannot_be_read_is_noted_on_a_run_that_was_sent(conn, tmp_path, site):
+    class DamagedCapture:
+        def start(self, name):
+            return "http://127.0.0.1:9"
+
+        def stop(self):
+            damaged = tmp_path / "damaged.flows"
+            damaged.write_bytes(b"this is not saved traffic")
+            return damaged
+
+    adapter = FakeAdapter()
+    outcome = run_test(conn, add_tool(conn, site), adapter, MESSAGE, capture=DamagedCapture())
+
+    assert adapter.proxy == "http://127.0.0.1:9"
+    assert (outcome.result, outcome.requests) == ("sent", None)
+    assert outcome.error.startswith("capture: ") and "pass-a1" not in outcome.error
+    assert conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 0
+
+
+def test_requests_are_stored_as_records_of_their_run(conn, capture, site):
+    tool = add_tool(conn, site)
+    with conn:
+        run = conn.execute(
+            "INSERT INTO run (tool_id, started_at, adapter, adapter_version) VALUES (?, ?, 'local', '1')",
+            (tool, db.utc_now()),
+        ).lastrowid
+    through(capture.start("run-1"), f"{site}/hello")
+    requests = read_requests(capture.stop(), [LINK])
+
+    assert save_requests(conn, run, requests) == 1
+    row = dict(conn.execute("SELECT * FROM capture_flow").fetchone())
+    assert (row["run_id"], row["method"], row["host"], row["path"]) == (run, "GET", "127.0.0.1", "/hello")
+    assert (row["host_owner"], row["party"], row["bait_seen"], row["raw_ref"]) == (None, None, 0, requests[0].raw_ref)

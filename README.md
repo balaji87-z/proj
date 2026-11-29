@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, the recording of canary events with the control checks and the self-test, and a private experiment report. No bait has been sent and no traffic has been captured yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs, the recording of canary events with the control checks and the self-test, and a private experiment report. No bait has been sent yet.
 
 ## The idea in four lines
 
@@ -52,7 +52,7 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 | `src/canarychat/adapters/` | The web, Telegram and extension adapters |
 | `src/canarychat/adapters/sites/` | One small file per website |
 | `tests/` | pytest tests |
-| `data/` | The bait database and saved traffic. Private, never committed |
+| `data/` | The bait database, the saved traffic, the capture proxy's own certificate and the reports. Private, never committed |
 
 Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
 
@@ -61,7 +61,7 @@ uv sync                         # Python 3.12, Playwright, mitmproxy, pytest
 uv run playwright install chromium
 uv run pytest
 uv run python -m canarychat.db  # creates data/canarychat.sqlite
-uv run python -m canarychat.runner  # sends one question with no bait to each website and records the result
+uv run python -m canarychat.runner  # sends one question with no bait to each website; records the result and the traffic
 uv run python -m canarychat.reports  # writes the private experiment report to data/reports/
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```

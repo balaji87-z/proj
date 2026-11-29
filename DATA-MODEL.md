@@ -43,7 +43,7 @@ Control bait and self-test bait have no message, because they are sent to nobody
 | started_at, finished_at | Times in UTC |
 | adapter, adapter_version | What sent the message |
 | sender_ip | The address the test came from |
-| result, error | sent (an answer came back), failed or blocked, with the error. The error names the step and the kind of error only, never the message text (rule 4) |
+| result, error | sent (an answer came back), failed or blocked, with the error. The error names the step and the kind of error only, never the message text (rule 4). A sent run has an error only when its traffic could not be saved |
 
 ### bait
 
@@ -85,9 +85,9 @@ One row per network request seen during a run.
 | --- | --- |
 | id, run_id | Links |
 | time, method, host, path | The request |
-| host_owner, party | Owner of the domain; first or third party |
-| bait_seen, bait_encoding | Whether the bait appears in the request, and in which encoding |
-| raw_ref | Pointer to the full saved request |
+| host_owner, party | Owner of the domain; first or third party. Empty until the host has been labelled |
+| bait_seen, bait_encoding | Whether the bait appears in the request, and in which encoding: plain, url, json or base64. Empty when the request was not searched |
+| raw_ref | Pointer to the full saved request: the traffic file of the run, then `#`, then the ID of the request inside it |
 
 ### canary_event
 

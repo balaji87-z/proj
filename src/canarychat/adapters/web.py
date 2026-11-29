@@ -42,6 +42,7 @@ class WebAdapter(Adapter):
         self.headless = headless
         self.timeout = timeout  # seconds allowed for each step
         self.settle = settle  # the answer is complete once it has not changed for this long
+        self.proxy: str | None = None  # the address of the capture proxy, set before open()
         self.page = None
         self._browser = None
         self._playwright = None
@@ -49,8 +50,12 @@ class WebAdapter(Adapter):
     def open(self) -> None:
         self._playwright = sync_playwright().start()
         # A new browser and a new context: no cookies, storage, accounts or extensions from any earlier run.
-        self._browser = self._playwright.chromium.launch(headless=self.headless, channel=self.channel)
-        self.page = self._browser.new_context().new_page()
+        self._browser = self._playwright.chromium.launch(
+            headless=self.headless, channel=self.channel, proxy={"server": self.proxy} if self.proxy else None
+        )
+        # The capture proxy signs every site with its own certificate, which the browser would refuse.
+        # The proxy itself still checks the real certificate of every site.
+        self.page = self._browser.new_context(ignore_https_errors=bool(self.proxy)).new_page()
         self.page.set_default_timeout(self.timeout * 1000)
         for selector in self.dismiss:
             self.page.add_locator_handler(self.page.locator(selector).first, lambda window: window.click())

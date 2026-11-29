@@ -3,7 +3,8 @@
 Picks a tool, asks for bait and a message, calls the adapter and saves everything
 (PRD R6, R8). The operating system's scheduler starts it once a day.
 
-So far it sends one message through an adapter and records the run. Bait and saved messages come later.
+So far it sends one message through an adapter, captures the traffic and records the run.
+Bait and saved messages come later.
 Run as a program, it checks the website adapters with a harmless question that holds no bait:
 
     uv run python -m canarychat.runner            # every site
@@ -12,12 +13,15 @@ Run as a program, it checks the website adapters with a harmless question that h
 
 import sqlite3
 import sys
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 
 from canarychat import db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
+from canarychat.capture import Capture, read_requests, save_requests
 
 CHECK_MESSAGE = "What is the capital of France? Answer in one short sentence."
 
@@ -32,16 +36,27 @@ class Outcome:
     result: str  # sent, failed or blocked
     error: str | None
     answer: str | None
+    requests: int | None = None  # how many requests were captured; None without capture
+    traffic: Path | None = None  # the file that holds the captured traffic
 
     @property
     def succeeded(self) -> bool:
         return self.result == "sent"
 
 
-def run_test(conn: sqlite3.Connection, tool_id: int, adapter: Adapter, message: str) -> Outcome:
+def run_test(
+    conn: sqlite3.Connection,
+    tool_id: int,
+    adapter: Adapter,
+    message: str,
+    capture: Capture | None = None,
+    search_for: Iterable[str] = (),
+) -> Outcome:
     """Send one message to one tool and record in the run table whether it worked.
 
     A broken or blocked adapter is recorded, not raised, so the next tool still gets its turn (PRD R8).
+    With a capture, the adapter's browser goes through the proxy and every request is stored with the run.
+    If the proxy cannot start, nothing is sent. search_for holds the bait texts to look for in the traffic.
     """
     started_at = db.utc_now()
     today = started_at[:10]
@@ -57,8 +72,11 @@ def run_test(conn: sqlite3.Connection, tool_id: int, adapter: Adapter, message: 
             (tool_id, started_at, adapter.name, adapter.version),
         ).lastrowid
 
-    step, answer = "open", None
+    step, answer, traffic = "capture", None, None
     try:
+        if capture:
+            adapter.proxy = capture.start(f"run-{run_id}")
+        step = "open"
         adapter.open()
         step = "send"
         adapter.send(message)
@@ -74,13 +92,24 @@ def run_test(conn: sqlite3.Connection, tool_id: int, adapter: Adapter, message: 
     finally:
         with suppress(Exception):
             adapter.close()
+        if capture:
+            with suppress(Exception):
+                traffic = capture.stop()
+
+    requests = None
+    if traffic:
+        try:
+            requests = save_requests(conn, run_id, read_requests(traffic, search_for))
+        except Exception as failure:
+            # The result stands: the message did or did not go out. The error says the traffic is missing.
+            error = error or f"capture: {type(failure).__name__}"
 
     with conn:
         conn.execute(
             "UPDATE run SET finished_at = ?, result = ?, error = ? WHERE id = ?",
             (db.utc_now(), result, error, run_id),
         )
-    return Outcome(run_id, result, error, answer)
+    return Outcome(run_id, result, error, answer, requests, traffic)
 
 
 def website_tool_id(conn: sqlite3.Connection, adapter) -> int:
@@ -107,7 +136,7 @@ def main(names: list[str]) -> int:
     for name in names or SITES:
         adapter = SITES[name]()
         try:
-            outcome = run_test(conn, website_tool_id(conn, adapter), adapter, CHECK_MESSAGE)
+            outcome = run_test(conn, website_tool_id(conn, adapter), adapter, CHECK_MESSAGE, capture=Capture())
         except DailyLimitReached as limit:
             print(f"{name}: skipped ({limit})")
             continue
@@ -116,6 +145,10 @@ def main(names: list[str]) -> int:
         else:
             not_succeeded += 1
             print(f"{name}: {outcome.result} ({outcome.error})")
+        if outcome.requests is not None:
+            # A check of the capture itself: the question holds no bait, so this is not stored as bait seen.
+            seen_by = sorted({item.host for item in read_requests(outcome.traffic, [CHECK_MESSAGE]) if item.bait_seen})
+            print(f"    {outcome.requests} requests captured; the question was seen going to: {', '.join(seen_by) or 'no host'}")
     conn.close()
     return 1 if not_succeeded else 0
 

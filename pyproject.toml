@@ -24,5 +24,6 @@ testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
+    "cryptography>=50.0.2",
     "pytest>=9.2.0",
 ]

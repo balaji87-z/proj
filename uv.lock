@@ -305,6 +305,7 @@ telegram = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "pytest" },
 ]
 
@@ -317,7 +318,10 @@ requires-dist = [
 provides-extras = ["telegram"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+dev = [
+    { name = "cryptography", specifier = ">=50.0.2" },
+    { name = "pytest", specifier = ">=9.2.0" },
+]
 
 [[package]]
 name = "certifi"
