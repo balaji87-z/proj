@@ -12,7 +12,7 @@ Status: partly done.
 | Read the Dragos study | Done |
 | Read the UC Davis study and its code | Done (README and method) |
 | Read the IMDEA study | Done (method and results; GitHub artifacts not opened) |
-| Candidate websites | 27 listed and checked in a browser; 7 work without login; at least 13 more needed |
+| Candidate websites | 77 listed and checked in a browser; 27 work without login (20 are needed) |
 | Candidate Telegram bots | 17 listed with user counts; 3 more needed |
 | Candidate extensions | 9 named; store IDs and 10 more needed |
 | Check each website in a browser: does chat work without login? | Done 2026-11-29 (automated browser; results in TARGETS.md section 2) |
@@ -21,7 +21,7 @@ Status: partly done.
 | Decisions in PRD section 14 (nine) | Waiting for the owner |
 
 Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 7 confirmed.
-Check before release 2: 20 websites confirmed, 20 bots listed, and the nine PRD decisions made.
+Check before release 2: 20 websites confirmed, 20 bots listed, and the nine PRD decisions made. The website part passed on 2026-11-29: 27 confirmed.
 
 ## Release 1: one-day test
 
@@ -91,7 +91,7 @@ Check: PRD section 11 is met: 50 tools (20 websites, 20 bots, 10 extensions) tes
 
 | Risk | Effect |
 | --- | --- |
-| Fewer than 20 websites work without login or CAPTCHA (only 7 of the first 27 did) | Version 0.1 starts with fewer sites, or waits for more candidates |
+| Websites that work today stop working (only 27 of 77 candidates worked on 2026-11-29, and 14 were gone, had moved or had changed product) | Fewer than 20 sites are tested until new candidates are found |
 | No bait is used in the first weeks | "Leak proven" results come late; traffic results still arrive |
 | The lawyer check takes long | Version 1.0 waits; testing continues in private |
 | Sites change often | Time goes to fixing adapters |

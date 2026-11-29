@@ -64,9 +64,56 @@ What this check does not show:
 
 Dropped earlier: aichatonline.org, free.chatgpt.org.uk and chat.lmsys.org gave no answer on 2026-11-28. arena.ai publishes prompts by design, so it is not a fair target.
 
-Still needed: at least 13 more websites that work without login, to reach the 20 in the plan.
-
 Tools that promise privacy (23, 24) would be useful targets, because a promise can be tested. Neither could be tested by the automated browser.
+
+### Second list, added 2026-11-29
+
+Fifty more candidates were collected from web searches for AI chat without login and from published lists of such tools, then checked the same way on 2026-11-29. Twenty work without login.
+
+| # | Site | Browser check on 2026-11-29 | Note |
+| --- | --- | --- | --- |
+| 28 | free.ai/chat | Works | |
+| 30 | wps.com/tools/online-ai-chat-no-sign-up | Works | Run by the maker of WPS Office |
+| 33 | ai.updf.com/features/chat-with-deepseek | Works | Run by the maker of a PDF editor |
+| 34 | creativindie.com/free-online-chatbot-get-chatgpt-for-free | Works | A chat box on a personal blog; the page showed a limit of 10 messages a day |
+| 35 | notrack.ai | Works | Sells itself on privacy |
+| 42 | lumo.proton.me | Works | Guest mode. Run by Proton; sells itself on privacy |
+| 44 | search.brave.com/ask | Works | AI search. Run by Brave; sells itself on privacy |
+| 45 | scira.ai | Works | AI search |
+| 48 | chat.akash.network | Works | |
+| 51 | chatjimmy.ai | Works | |
+| 54 | thinkany.ai | Works | AI search |
+| 62 | turboseek.io | Works | AI search |
+| 64 | giz.ai/assistant | Works | Cookie choice first |
+| 66 | pizzagpt.it | Works | Italian site; the page showed a limit of 15 uses a day |
+| 69 | pr-cy.io/chat-gpt | Works | Its own page says 5 questions a day without login |
+| 70 | chatx.ai | Works | |
+| 74 | aihomeworkhelper.org | Works | Homework helper; sent with a button, not the Enter key |
+| 75 | decopy.ai/ai-homework | Works | Homework helper |
+| 76 | aihomeworkhelper.me | Works | Homework helper |
+| 77 | ecogpt.com | Works | |
+
+The other thirty:
+
+| Result | Sites |
+| --- | --- |
+| Blocked by a bot check | 29 rewind.ai/chat, 38 scispace.com, 40 quillbot.com/ai-chat, 46 chat.morphic.sh ("Access denied" after sending), 50 deepinfra.com/chat, 56 chat100.ai, 67 teach-anything.com, 68 aifreeforever.com/tools/free-chatgpt-no-login |
+| Login needed | 55 exa.ai/search, 59 genspark.ai, 63 consensus.app |
+| No answer | 36 perchance.org/ai-chat (reply stayed empty, two tries), 39 heck.ai (model error about credits, two tries), 41 ecosia.org/ai-chat ("Something went wrong", two tries), 58 gptonline.ai (said the guest allowance was used up), 73 edubrain.ai |
+| No chat | 37 chatall.io (articles only), 47 devv.ai (now an app builder) |
+| Gone or moved | 49 lambda.chat, 52 hotbot.com/chat, 53 bagoodex.io (moved to another name, not followed), 57 chatgptx.de, 61 editpad.org/tool/ai-chat, 65 aiuncensored.info, 71 getliner.com |
+| Not settled | 31 notegpt.io/ai-chat (a sale pop-up covered the chat box), 32 surfsense.com/free (no chat box found on the page), 43 pi.ai (asks for a name first), 60 chat.z.ai (guest mode shown, no chat box found), 72 viro.app (the chat is at ai.viro.app, not tried) |
+
+### Both lists together
+
+77 candidates checked, 27 work without login: 1, 2, 4, 6, 18, 19, 20 from the first list and the twenty above. That is more than the 20 websites the plan needs.
+
+The limits stated for the first list apply to the second as well. In addition:
+
+- The 5 "Not settled" sites and the 7 "No answer" sites across both lists were not judged. They need one visit by a person.
+- Not checked yet for the second list: who runs each site, how many people use it, and which model is behind it. Rule 4 in section 1 (real users) is therefore not confirmed for these sites.
+- Three sites state a daily limit: 10 messages (34), 15 uses (66) and 5 questions (69). The robot user must stay under each site's own limit, which for site 69 is below the plan's 10 a day.
+- Eight of the 27 are AI search or homework tools, not plain chat. They take the same kind of message.
 
 ## 3. Telegram AI bots
 
@@ -114,7 +161,7 @@ Not listed yet. This is the last release.
 ## 6. Order of testing
 
 1. One-day test: sites 1, 2, 4, 6 and 18 in section 2, the first five that work without login.
-2. Version 0.1: 20 websites that work without login: the 7 found in section 2 and at least 13 more.
+2. Version 0.1: 20 websites chosen from the 27 in section 2 that work without login. Sites with more users come first, once user counts are known.
 3. Version 0.2: the Telegram bots in section 3, then extensions.
 
 ## 7. Record kept for every target
