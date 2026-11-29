@@ -455,9 +455,12 @@ def test_traffic_that_cannot_be_read_is_noted_on_a_run_that_was_sent(conn, tmp_p
     outcome = run_test(conn, add_tool(conn, site), adapter, MESSAGE, capture=DamagedCapture())
 
     assert adapter.proxy == "http://127.0.0.1:9"
-    assert (outcome.result, outcome.requests) == ("sent", None)
-    assert outcome.error.startswith("capture: ") and "pass-a1" not in outcome.error
+    assert (outcome.result, outcome.requests) == ("sent", 0)
+    assert outcome.error == "capture: the traffic file could not be read to its end" and "pass-a1" not in outcome.error
     assert conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 0
+    # Nothing could be read, so nothing says that this is the whole traffic of the run.
+    assert (outcome.traffic_state, outcome.partial) == ("partial", True)
+    assert conn.execute("SELECT traffic, traffic_file FROM run").fetchone()[:] == ("partial", str(tmp_path / "damaged.flows"))
 
 
 def test_a_proxy_that_stops_during_a_run_is_noted_on_the_run(conn, tmp_path, confdir, site):

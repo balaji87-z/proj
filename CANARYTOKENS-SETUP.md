@@ -140,6 +140,7 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
    - After each run, its traffic is searched for every other link. A find is marked on the run, also when the run failed for another reason, and recorded as a cause of the safety stop: which link it was (by the number of its bait), in which run, in which request and in how many. It stops the sending for good (section 7).
    - A run is complete only if its own link was found in its own traffic. If the message went out and no request shows the link, the runner and the report say so: the traffic then does not show where the message went.
    - Saved traffic is never written over. If the folder already holds a file for a run of the same number, from an earlier database, the new file gets a number after its name.
+   - A run can be stopped with Ctrl-C. The requests captured until then are stored with the run, the run is marked interrupted and its traffic partial, and no further website is opened. If the link had been typed, it is used up. The same holds when the browser crashes. Partial traffic never makes a run complete: there may have been requests that were not captured.
 
    Afterwards, `uv run python -m canarychat.reports` shows the tests and where the links were seen going.
 
@@ -193,6 +194,7 @@ The command cannot prove that an email came from Canarytokens. It trusts the sav
 | A wrong link was stored | Records are never deleted. The old bait stays in the database and is simply never sent |
 | The file was lost | The links are still in the database. A link that was never stored must be made again |
 | The plan says a link was opened before it was sent | That link is spent. Make a new one with a new memo for that entry, and run `check` and `store` again |
+| The program was killed, or the computer went down, in the middle of a run | Start any command of the runner, or `uv run python -m canarychat.runner --recover`, which contacts nothing. It stores the requests from the traffic file of that run and marks the run interrupted. If its link had been typed, the link is used up; `--plan` says so. Leave the traffic file where it is |
 | The runner stopped: bait of another test was in a run's traffic | Send nothing. The cause is on record (section 7). Keep the saved traffic of that run; it shows where the link went. The links concerned prove nothing any more |
 
 ## 7. The safety stop

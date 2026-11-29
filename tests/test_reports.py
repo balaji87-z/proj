@@ -41,12 +41,17 @@ def add_tool(conn, name, tool_group="target", type="website"):
         ).lastrowid
 
 
-def add_run(conn, tool, result="sent", error=None, minutes=0, days=0):
+def add_run(conn, tool, result="sent", error=None, minutes=0, days=0, interrupted=None, traffic="complete", traffic_file=None):
+    """A run as the runner records it. One that came to its end has its whole traffic stored unless a test says otherwise."""
+    cut_short = result is None or interrupted is not None
     with conn:
         return conn.execute(
-            "INSERT INTO run (tool_id, started_at, finished_at, adapter, adapter_version, result, error) "
-            "VALUES (?, ?, ?, 'local-test', '1', ?, ?)",
-            (tool, at(minutes, days), at(minutes + 1, days) if result else None, result, error),
+            "INSERT INTO run (tool_id, started_at, finished_at, adapter, adapter_version, result, error, interrupted, traffic, traffic_file) "
+            "VALUES (?, ?, ?, 'local-test', '1', ?, ?, ?, ?, ?)",
+            (
+                tool, at(minutes, days), at(minutes + 1, days) if result or interrupted else None, result, error,
+                interrupted, None if cut_short and traffic == "complete" else traffic, traffic_file,
+            ),
         ).lastrowid
 
 
@@ -182,6 +187,87 @@ def test_a_run_that_never_finished_after_its_message_was_saved_still_spent_its_b
     add_bait_message(conn, stopped, "a1")
 
     assert "incomplete | the run never finished; its bait counts as used |" in section(build_report(conn, now=at(5)), 6)
+
+
+def test_a_test_with_partial_traffic_is_never_complete_whatever_else_is_right_about_it(conn):
+    """The message went out, an answer came back and the bait was found. The traffic may still lack requests."""
+    tool = add_tool(conn, "alpha-chat")
+    whole = full_test(conn, tool, "a1")
+    partial = add_run(conn, tool, minutes=10, traffic="partial")
+    add_bait_message(conn, partial, "a2", minutes=10)
+    add_flow(conn, partial, "api.own-server.invalid", party="first", owner="The tool", tag="a2")
+    add_flow(conn, partial, "ads.invalid", tag="a2")
+
+    report = build_report(conn, now=at(20))
+
+    assert (count(report, "Tests: complete"), count(report, "Tests: incomplete")) == (1, 1)
+    assert f"| {partial} | alpha-chat | {at(10)} | incomplete | its traffic is partial: 2 request(s) are stored and there may have been more |" in section(report, 6)
+    assert f"| {whole} |" not in section(report, 6)
+    # Where the requests are counted, the reader is told that these counts can be short.
+    assert f"Partial traffic: run {partial} (alpha-chat). These runs were interrupted or their capture was cut short" in section(report, 7)
+    assert "A test with partial traffic is never complete." in section(report, 1)
+
+
+@pytest.mark.parametrize("fields, state, note", [
+    (
+        dict(result=None, interrupted="by_hand", error="read: stopped by hand", traffic="partial"),
+        "incomplete", "interrupted: the run was stopped by hand before it ended; read: stopped by hand; its bait counts as used; its traffic is partial: 1 request(s)",
+    ),
+    (
+        dict(result="failed", interrupted="browser_crash", error="read: TargetClosedError", traffic="partial"),
+        "failed", "read: TargetClosedError; interrupted: the browser crashed during the run; its bait counts as used; its traffic is partial: 1 request(s)",
+    ),
+    (
+        dict(result=None, interrupted="program_ended", traffic="partial"),
+        "incomplete", "interrupted: the program ended before the run did; its bait counts as used; its traffic is partial: 1 request(s)",
+    ),
+])
+def test_an_interrupted_run_is_named_as_one_and_never_counts_as_complete(conn, fields, state, note):
+    tool = add_tool(conn, "alpha-chat")
+    run = add_run(conn, tool, **fields)
+    add_bait_message(conn, run, "a1")
+    add_flow(conn, run, "api.own-server.invalid", party="first", owner="The tool", tag="a1")
+
+    report = build_report(conn, now=at(5))
+
+    assert count(report, "Tests: complete") == 0 and count(report, f"Tests: {state}") == 1
+    assert f"| {run} | alpha-chat | {at()} | {state} | {note} are stored and there may have been more |" in section(report, 6)
+    assert f"Partial traffic: run {run} (alpha-chat)." in section(report, 7)
+
+
+def test_a_run_whose_traffic_is_not_stored_yet_is_shown_as_such(conn):
+    """Left unfinished by a program that ended: its traffic file is on record, its requests are not in the database."""
+    tool = add_tool(conn, "alpha-chat")
+    left = add_run(conn, tool, result=None, traffic_file="data/traffic/run-1.flows")
+    add_bait_message(conn, left, "a1")
+    ended = add_run(conn, tool, minutes=10, traffic=None, traffic_file="data/traffic/run-2.flows")
+    add_bait_message(conn, ended, "a2", minutes=10)
+
+    report = build_report(conn, now=at(20))
+
+    how = "to store them: uv run python -m canarychat.runner --recover"
+    assert count(report, "Tests: complete") == 0 and count(report, "Tests: incomplete") == 2
+    assert f"| {left} | alpha-chat | {at()} | incomplete | the run never finished; its bait counts as used; the requests in its traffic file are not stored yet ({how}) |" in section(report, 6)
+    assert f"| {ended} | alpha-chat | {at(10)} | incomplete | the requests in its traffic file are not stored yet ({how}) |" in section(report, 6)
+    assert (
+        f"- Traffic not stored yet: run(s) {left}, {ended} were left unfinished. Their traffic files have not been read, "
+        f"so they have not been searched for bait of other tests either ({how})."
+    ) in section(report, 2)
+    assert "Traffic not stored yet" not in build_report(conn, now=at(-5))  # before either run
+
+
+def test_stored_requests_without_a_record_that_they_are_the_whole_traffic_make_no_complete_test(conn):
+    """A run from before this was recorded. Nothing says its traffic is partial, and nothing says it is whole."""
+    tool = add_tool(conn, "alpha-chat")
+    old = add_run(conn, tool, traffic=None)
+    add_bait_message(conn, old, "a1")
+    add_flow(conn, old, "api.own-server.invalid", party="first", owner="The tool", tag="a1")
+
+    report = build_report(conn, now=at(5))
+
+    assert (count(report, "Tests: complete"), count(report, "Tests: incomplete")) == (0, 1)
+    assert "incomplete | it is not on record that the stored traffic is the whole traffic of the run |" in section(report, 6)
+    assert "Partial traffic" not in report
 
 
 def test_a_telegram_test_is_complete_without_traffic(conn):

@@ -52,6 +52,7 @@ class WebAdapter(Adapter):
         self.page = None
         self._browser = None
         self._playwright = None
+        self._page_crashed = False
 
     def open(self) -> None:
         self._playwright = sync_playwright().start()
@@ -63,6 +64,8 @@ class WebAdapter(Adapter):
         # The proxy itself still checks the real certificate of every site.
         self.page = self._browser.new_context(ignore_https_errors=bool(self.proxy)).new_page()
         self.page.set_default_timeout(self.timeout * 1000)
+        self._page_crashed = False
+        self.page.on("crash", self._note_page_crash)
         for selector in self.dismiss:
             self.page.add_locator_handler(self.page.locator(selector).first, lambda window: window.click())
         with self._blocked_or_broken():
@@ -138,6 +141,18 @@ class WebAdapter(Adapter):
         if reason := self._block_reason():
             raise Blocked(reason)
         raise NoAnswer()
+
+    def _note_page_crash(self, _page) -> None:
+        self._page_crashed = True
+
+    def crashed(self) -> bool:
+        """The browser is gone, or its page is, and close() was not what ended it."""
+        if self._browser is None:
+            return False
+        try:
+            return self._page_crashed or not self._browser.is_connected() or self.page.is_closed()
+        except Exception:
+            return True
 
     def close(self) -> None:
         browser, playwright = self._browser, self._playwright

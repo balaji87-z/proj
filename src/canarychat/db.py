@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_PATH = Path("data") / "canarychat.sqlite"
 
 TABLES = (
@@ -205,12 +205,50 @@ BEGIN
 END;
 """
 
+# How a run ended before its time, and how much of its traffic is stored. Version 4 added these fields to run.
+# traffic_file: the file the capture proxy saves the traffic of the run in, written before the browser opens,
+# so that a run the program never finished can still be given its requests.
+# interrupted: by_hand (Ctrl-C or a signal), browser_crash, or program_ended (found unfinished by a later command).
+# traffic: complete (the stored requests are the whole traffic of a run that came to its end) or partial.
+_RUN_ENDING_FIELDS = """
+ALTER TABLE run ADD COLUMN traffic_file TEXT;
+ALTER TABLE run ADD COLUMN interrupted TEXT CHECK (interrupted IN ('by_hand', 'browser_crash', 'program_ended'));
+ALTER TABLE run ADD COLUMN traffic TEXT CHECK (traffic IN ('complete', 'partial'));
+"""
+
+_RUN_ENDING_RULES = """
+-- Traffic counts as complete only for a run that came to its end. No record may say so of a run that was cut short.
+CREATE TRIGGER run_traffic_is_complete_only_for_a_run_that_ended_insert BEFORE INSERT ON run
+WHEN NEW.traffic = 'complete' AND (NEW.interrupted IS NOT NULL OR NEW.result IS NULL OR NEW.finished_at IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'the traffic of a run that was interrupted or never finished is not complete');
+END;
+
+CREATE TRIGGER run_traffic_is_complete_only_for_a_run_that_ended_update
+BEFORE UPDATE OF traffic, interrupted, result, finished_at ON run
+WHEN NEW.traffic = 'complete' AND (NEW.interrupted IS NOT NULL OR NEW.result IS NULL OR NEW.finished_at IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'the traffic of a run that was interrupted or never finished is not complete');
+END;
+
+-- Written once: partial traffic never becomes complete later, and a run keeps the file its traffic was saved in.
+CREATE TRIGGER run_ending_is_recorded_once BEFORE UPDATE OF traffic_file, interrupted, traffic ON run
+WHEN (OLD.traffic_file IS NOT NULL AND NEW.traffic_file IS NOT OLD.traffic_file)
+  OR (OLD.interrupted IS NOT NULL AND NEW.interrupted IS NOT OLD.interrupted)
+  OR (OLD.traffic IS NOT NULL AND NEW.traffic IS NOT OLD.traffic)
+BEGIN
+    SELECT RAISE(ABORT, 'the traffic file of a run, how it was interrupted and how much of its traffic is stored are recorded once');
+END;
+"""
+
 # The steps that bring an older database up to date, by the version they start from.
 _MIGRATIONS = {
     1: _OWNER_CHECK
     + "ALTER TABLE capture_flow ADD COLUMN owner_check_id INTEGER REFERENCES owner_check (id);\n"
     + _OWNER_CHECK_RULES,
     2: _SAFETY_STOP + _SAFETY_STOP_FROM_OLDER_RECORDS + _SAFETY_STOP_RULES,
+    # Runs from before get no value: what their file was, and whether their traffic was whole, was not recorded.
+    3: _RUN_ENDING_FIELDS + _RUN_ENDING_RULES,
 }
 
 _LEVELS = (
@@ -243,7 +281,10 @@ CREATE TABLE run (
     adapter_version TEXT NOT NULL,
     sender_ip       TEXT,
     result          TEXT CHECK (result IN ('sent', 'failed', 'blocked')),
-    error           TEXT
+    error           TEXT,
+    traffic_file    TEXT,
+    interrupted     TEXT CHECK (interrupted IN ('by_hand', 'browser_crash', 'program_ended')),
+    traffic         TEXT CHECK (traffic IN ('complete', 'partial'))
 ) STRICT;
 
 CREATE TABLE bait (
@@ -355,7 +396,7 @@ CREATE INDEX incident_event_incident ON incident_event (incident_id);
 CREATE INDEX finding_tool ON finding (tool_id);
 CREATE INDEX finding_incident_finding ON finding_incident (finding_id);
 CREATE INDEX disclosure_finding ON disclosure (finding_id);
-{_OWNER_CHECK}{_OWNER_CHECK_RULES}{_SAFETY_STOP}{_SAFETY_STOP_RULES}
+{_OWNER_CHECK}{_OWNER_CHECK_RULES}{_SAFETY_STOP}{_SAFETY_STOP_RULES}{_RUN_ENDING_RULES}
 -- Control bait is sent to nobody and self-test bait is opened by us, so neither is ever in a message.
 CREATE TRIGGER message_bait_is_for_a_tool BEFORE INSERT ON message
 WHEN (SELECT purpose FROM bait WHERE id = NEW.bait_id) <> 'tool'

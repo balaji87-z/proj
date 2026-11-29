@@ -37,3 +37,11 @@ class Adapter(ABC):
     @abstractmethod
     def close(self) -> None:
         """Leave the tool and release everything that was opened."""
+
+    def crashed(self) -> bool:
+        """Asked after a step has failed and before close: did what carries the test end on its own?
+
+        True means the run was cut short from outside the test, as by a browser that crashed. Such a run
+        is recorded as interrupted, and what was captured of its traffic as partial.
+        """
+        return False

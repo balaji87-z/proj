@@ -4,6 +4,8 @@ Public outputs are built only from published findings and test counts.
 
 So far: the private experiment report. It sorts what the database holds into verified evidence,
 observations that are not evidence yet, and tests that are complete, incomplete, failed or blocked.
+A test counts as complete only if its run is on record as having its whole traffic stored. A run that was
+interrupted, and traffic that is partial or not stored yet, is named as such wherever it is counted.
 It gives no result level, and it never prints a bait value, a message, an answer or a request path.
 Where a host is shown, its owner is shown with it, or "owner unknown" when that could not be verified.
 An owner counts only through the owner_check record that says how it was verified (owners.py).
@@ -71,6 +73,11 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
         "- Complete test: the bait was sent, an answer came back, the traffic was captured and the bait was found in it.",
         "- Incomplete test: the message went out, but one of those parts is missing. It supports no evidence.",
         "- Failed test: the adapter broke or no answer came. Blocked test: a login or bot check stopped it.",
+        (
+            "- Interrupted run: it was stopped by hand, its browser crashed, or the program ended before it did. "
+            "The requests captured until then are stored as partial traffic: there may have been more. "
+            "A test with partial traffic is never complete."
+        ),
         "- Verified evidence: an observation that passed every check the database can make.",
         "  Checks 4, 5 and 8 in EVIDENCE-RULES.md section 4 need a person and are still required before any claim.",
         "",
@@ -134,6 +141,7 @@ _STATES = ("complete", "incomplete", "failed", "blocked")
 def _tests(conn, until):
     rows = conn.execute(
         "SELECT run.id, run.started_at, run.result, run.error, tool.name AS tool, tool.type, "
+        "run.interrupted, run.traffic, run.traffic_file, "
         "(SELECT count(*) FROM message WHERE run_id = run.id) AS messages, "
         "(SELECT count(*) FROM capture_flow WHERE run_id = run.id) AS flows, "
         "(SELECT count(*) FROM capture_flow WHERE run_id = run.id AND bait_seen IS NULL) AS unsearched, "
@@ -144,12 +152,17 @@ def _tests(conn, until):
     tests = []
     for row in rows:
         test = dict(row)
+        interrupted = _INTERRUPTED.get(row["interrupted"])
         if row["result"] is None:
-            state, notes = "incomplete", ["the run never finished"]
+            state, notes = "incomplete", [f"interrupted: {interrupted}" if interrupted else "the run never finished"]
+            if row["error"]:
+                notes.append(row["error"])
             if row["messages"]:
                 notes.append("its bait counts as used")
         elif row["result"] != "sent":
             state, notes = row["result"], [row["error"] or "no error recorded"]
+            if interrupted:
+                notes.append(f"interrupted: {interrupted}")
             if row["messages"]:
                 notes.append("its bait counts as used")
         else:
@@ -157,19 +170,46 @@ def _tests(conn, until):
             if row["error"]:
                 # The message went out, but something about the run is wrong, such as other bait in its traffic.
                 notes.append(row["error"])
+            if interrupted:
+                notes.append(f"interrupted: {interrupted}")
             if not row["messages"]:
                 notes.append("no bait was sent (a check of the adapter only)")
-            if row["type"] in TRAFFIC_TYPES:
+            if row["type"] in TRAFFIC_TYPES and not _unstored(row):
                 if not row["flows"]:
-                    notes.append("no traffic was captured")
+                    if row["traffic"] != "partial":
+                        notes.append("no traffic was captured")
                 elif row["unsearched"]:
                     notes.append("the captured traffic was not searched for the bait")
                 elif row["messages"] and not row["found"]:
                     # Not even the request that carried the message to the tool was recognised.
                     notes.append("the bait was not found in the captured traffic, so the traffic does not show where the message went")
+                if row["flows"] and row["traffic"] is None:
+                    # A run from before this was recorded, or requests that were written into the database by other means.
+                    notes.append("it is not on record that the stored traffic is the whole traffic of the run")
             state = "incomplete" if notes else "complete"
+        if row["traffic"] == "partial":
+            # Said of every run with partial traffic, whatever else it is: nobody may read its requests as all of them.
+            notes.append(f"its traffic is partial: {row['flows']} request(s) are stored and there may have been more")
+            state = "incomplete" if state == "complete" else state
+        elif _unstored(row):
+            notes.append(f"the requests in its traffic file are not stored yet ({_RECOVER})")
+            state = "incomplete" if state == "complete" else state
         tests.append(test | {"state": state, "notes": notes})
     return tests
+
+
+# How a run was cut short (run.interrupted), in words.
+_INTERRUPTED = {
+    "by_hand": "the run was stopped by hand before it ended",
+    "browser_crash": "the browser crashed during the run",
+    "program_ended": "the program ended before the run did",
+}
+_RECOVER = "to store them: uv run python -m canarychat.runner --recover"
+
+
+def _unstored(row) -> bool:
+    """The traffic file of the run is on record, and its requests are not: the run was left unfinished."""
+    return row["traffic_file"] is not None and row["traffic"] is None
 
 
 _UNKNOWN = "owner unknown"
@@ -318,6 +358,23 @@ def _contacts(conn, until):
             for tool in tools.values()
         ],
     )
+    cut_short = [
+        f"run {row['id']} ({' '.join(row['tool'].split())})"
+        for row in conn.execute(
+            "SELECT run.id, tool.name AS tool FROM run JOIN tool ON tool.id = run.tool_id "
+            "WHERE run.started_at <= ? AND (run.traffic = 'partial' OR (run.traffic_file IS NOT NULL AND run.traffic IS NULL)) "
+            "ORDER BY run.id",
+            (until,),
+        )
+    ]
+    partial = [
+        (
+            f"Partial traffic: {', '.join(cut_short)}. These runs were interrupted or their capture was cut short, so "
+            "requests may be missing from the counts above, and hosts from the lists. They do not show everything "
+            "the page contacted."
+        ),
+        "",
+    ] if cut_short else []
     by_hand = sorted(
         {check for flow in flows if (check := flow["check"]) and check.method == "manual"}, key=lambda check: check.site
     )
@@ -344,6 +401,7 @@ def _contacts(conn, until):
         "",
         *table,
         "",
+        *partial,
         *operators,
         "Owners that a person looked up, for sites the ownership list does not know:",
         "",
@@ -500,6 +558,18 @@ def _own_checks(conn, now, until):
     ).fetchone()[0]
     if strays:
         lines.append(f"- Self-test bait was accessed {strays} time(s) outside our own self-test. A person must look at this.")
+
+    unstored = [
+        str(row["id"])
+        for row in conn.execute(
+            "SELECT id FROM run WHERE traffic_file IS NOT NULL AND traffic IS NULL AND started_at <= ? ORDER BY id", (until,)
+        )
+    ]
+    if unstored:
+        lines.append(
+            f"- Traffic not stored yet: run(s) {', '.join(unstored)} were left unfinished. Their traffic files have not "
+            f"been read, so they have not been searched for bait of other tests either ({_RECOVER})."
+        )
 
     sent = conn.execute("SELECT count(*) FROM message WHERE sent_at <= ?", (until,)).fetchone()[0]
     lines.append(f"- Bait sent to tools: {sent} message(s)." if sent else "- Bait sent to tools: none, so no canary event about a tool can exist yet.")

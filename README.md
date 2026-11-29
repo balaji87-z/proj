@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, the setup for the seven hand-made Canarytokens links of the one-day test, the sending of each website's own link in a message, and a safety stop that ends all sending of bait from a database for good once its control link is opened or another test's bait is found in a run's traffic. No link has been made and no bait has been sent yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, the setup for the seven hand-made Canarytokens links of the one-day test, the sending of each website's own link in a message, a safety stop that ends all sending of bait from a database for good once its control link is opened or another test's bait is found in a run's traffic, and the keeping of what was captured when a run is stopped, crashes or is killed, marked as partial traffic. No link has been made and no bait has been sent yet.
 
 ## The idea in four lines
 
@@ -75,6 +75,7 @@ uv run python -m canarychat.canarytokens self-test FILE  # records the saved ale
 uv run python -m canarychat.canarytokens alert FILE  # the same for any saved alert; one for the control link is recorded as a control alarm and stops all sending of bait for good
 uv run python -m canarychat.runner --plan  # says which website would get which stored link; contacts nothing
 uv run python -m canarychat.runner --send-bait deepai  # sends that website the message with its own link, once (or: all)
+uv run python -m canarychat.runner --recover  # stores the traffic of runs that a killed program left unfinished; contacts nothing
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
 

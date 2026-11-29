@@ -37,6 +37,7 @@ LINKS = {
 }
 V1_SCHEMA = Path(__file__).parent / "schema-v1.sql"
 V2_SCHEMA = Path(__file__).parent / "schema-v2.sql"  # the tables as version 2 of the code made them, kept as they were
+V3_SCHEMA = Path(__file__).parent / "schema-v3.sql"
 ISOLATION_FAULT = "isolation: bait of another test was in the traffic"
 
 
@@ -263,6 +264,8 @@ def test_an_event_belongs_to_one_incident_and_an_incident_to_one_finding(conn):
         ("tool", "tool_group", ["target", "comparison", "control"]),
         ("tool", "status", ["candidate", "active", "not_testable", "dropped"]),
         ("run", "result", ["sent", "failed", "blocked"]),
+        ("run", "interrupted", ["by_hand", "browser_crash", "program_ended"]),
+        ("run", "traffic", ["complete", "partial"]),
         ("bait", "purpose", ["tool", "control", "self_test"]),
         ("bait_value", "kind", ["link", "login", "aws_key", "dns"]),
         ("capture_flow", "party", ["first", "third"]),
@@ -284,7 +287,7 @@ def test_listed_values_are_the_only_ones_accepted(conn, table, column, allowed):
     rows = {
         "tool": dict(name="n", type="website", address="a", tool_group="target", status="active",
                      added_at="2026-12-01"),
-        "run": dict(tool_id=tool, started_at=T, adapter="web", adapter_version="1"),
+        "run": dict(tool_id=tool, started_at=T, finished_at=T, adapter="web", adapter_version="1", result="sent"),
         "bait": dict(created_at=T),
         "bait_value": dict(bait_id=add_bait(conn), receiver="canarytokens"),
         "capture_flow": dict(run_id=run, time=T, method="GET", host="h", path="/", raw_ref="r"),
@@ -466,7 +469,7 @@ def test_a_database_from_version_1_is_brought_up_to_date_and_keeps_its_records(t
 
     updated = db.connect(tmp_path / "old.sqlite")
 
-    assert updated.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 3
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 4
     assert shape(updated) == shape(conn)
     assert updated.execute("PRAGMA foreign_key_check").fetchall() == []
     rows = updated.execute("SELECT host_owner, owner_check_id FROM capture_flow ORDER BY id").fetchall()
@@ -508,6 +511,7 @@ def test_every_record_of_a_version_1_database_is_still_there_after_the_update(tm
 
     after = {table: [tuple(row) for row in updated.execute(f"SELECT * FROM {table}")] for table in old_tables}
     before["capture_flow"] = [row + (None,) for row in before["capture_flow"]]  # the new field, empty
+    before["run"] = [row + (None, None, None) for row in before["run"]]  # the three fields of version 4, empty
     assert after == before
     assert updated.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert updated.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -540,7 +544,7 @@ def test_an_update_that_fails_changes_nothing_and_leaves_the_file_usable(tmp_pat
     check.close()
     monkeypatch.undo()
     updated = db.connect(path)
-    assert updated.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == 4
     assert updated.execute("SELECT name FROM tool").fetchone()[0] == "still writable"
     assert updated.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 2
     updated.close()
@@ -570,9 +574,9 @@ def test_the_database_command_creates_a_new_file_and_updates_an_old_one(tmp_path
     for name in ("new.sqlite", "old.sqlite"):
         done = subprocess.run([sys.executable, "-m", "canarychat.db", name], cwd=tmp_path, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
-        assert done.stdout.strip() == f"Database ready at {name} (schema version 3, 14 tables)"
+        assert done.stdout.strip() == f"Database ready at {name} (schema version 4, 14 tables)"
         check = sqlite3.connect(tmp_path / name)
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
         check.close()
 
 
@@ -715,7 +719,7 @@ def test_a_database_from_version_2_gets_the_safety_stops_its_records_already_cal
 
     updated = db.connect(path)
 
-    assert updated.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == 4
     assert shape(updated) == shape(conn)
     assert updated.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and updated.execute("PRAGMA foreign_key_check").fetchall() == []
     assert {table: updated.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in counts} == counts
@@ -760,4 +764,110 @@ def test_the_kept_version_2_schema_is_what_the_update_starts_from(tmp_path):
     old.executescript(V2_SCHEMA.read_text())
     assert old.execute("PRAGMA user_version").fetchone()[0] == 2
     assert old.execute("SELECT count(*) FROM sqlite_master WHERE name = 'safety_stop'").fetchone()[0] == 0
+    old.close()
+
+
+# How a run ended before its time, and how much of its traffic is stored (version 4).
+
+
+def finished_run(conn, **fields):
+    values = dict(tool_id=add_tool(conn), started_at=T, finished_at=T, adapter="web", adapter_version="1", result="sent")
+    return insert(conn, "run", **(values | fields))
+
+
+@pytest.mark.parametrize("cut_short", [
+    dict(interrupted="by_hand", result=None),
+    dict(interrupted="browser_crash", result="failed"),
+    dict(interrupted="program_ended", result=None),
+    dict(result=None),  # no result on record
+    dict(finished_at=None, result=None),  # still running, or never finished
+    dict(interrupted="by_hand"),  # a result, and interrupted all the same
+])
+def test_the_traffic_of_a_run_that_was_cut_short_is_never_recorded_as_complete(conn, cut_short):
+    reason = "the traffic of a run that was interrupted or never finished is not complete"
+    with pytest.raises(sqlite3.IntegrityError, match=reason):
+        finished_run(conn, traffic="complete", **cut_short)
+    run = finished_run(conn, **cut_short)
+
+    with pytest.raises(sqlite3.IntegrityError, match=reason):
+        conn.execute("UPDATE run SET traffic = 'complete' WHERE id = ?", (run,))
+
+    conn.execute("UPDATE run SET traffic = 'partial' WHERE id = ?", (run,))
+    assert conn.execute("SELECT traffic FROM run WHERE id = ?", (run,)).fetchone()[0] == "partial"
+
+
+def test_a_run_with_complete_traffic_cannot_be_turned_into_one_that_was_cut_short(conn):
+    run = finished_run(conn, traffic="complete")
+
+    for change in ("interrupted = 'by_hand'", "result = NULL", "finished_at = NULL"):
+        with pytest.raises(sqlite3.IntegrityError, match="is not complete"):
+            conn.execute(f"UPDATE run SET {change} WHERE id = ?", (run,))
+
+    conn.execute("UPDATE run SET error = 'capture: something else' WHERE id = ?", (run,))  # other fields stay free
+
+
+def test_the_ending_of_a_run_is_recorded_once_and_partial_traffic_never_becomes_complete(conn):
+    reason = "are recorded once"
+    run = finished_run(conn, result="failed", interrupted="browser_crash", traffic="partial", traffic_file="data/traffic/run-1.flows")
+
+    for change in (
+        "traffic = 'complete'", "traffic = NULL", "interrupted = 'by_hand'", "interrupted = NULL",
+        "traffic_file = 'data/traffic/another.flows'", "traffic_file = NULL",
+    ):
+        with pytest.raises(sqlite3.IntegrityError, match=reason):
+            conn.execute(f"UPDATE run SET {change} WHERE id = ?", (run,))
+
+    # Writing the same again changes nothing and is let through, and each field can be filled when it is empty.
+    conn.execute("UPDATE run SET traffic = 'partial', interrupted = 'browser_crash', traffic_file = 'data/traffic/run-1.flows' WHERE id = ?", (run,))
+    later = finished_run(conn, finished_at=None, result=None)
+    conn.execute("UPDATE run SET traffic_file = 'data/traffic/run-2.flows' WHERE id = ?", (later,))
+    conn.execute("UPDATE run SET finished_at = ?, interrupted = 'program_ended' WHERE id = ?", (T, later))
+    conn.execute("UPDATE run SET traffic = 'partial' WHERE id = ?", (later,))
+    kept = conn.execute("SELECT interrupted, traffic, traffic_file FROM run WHERE id = ?", (later,)).fetchone()
+    assert tuple(kept) == ("program_ended", "partial", "data/traffic/run-2.flows")
+
+
+def test_a_database_from_version_3_gets_the_new_fields_empty_and_keeps_its_records(tmp_path, conn):
+    """What the fields would say of an older run was not recorded then, so none of them is filled in for it."""
+    path = tmp_path / "old.sqlite"
+    old = sqlite3.connect(path)
+    old.executescript(V3_SCHEMA.read_text())
+    assert old.execute("PRAGMA user_version").fetchone()[0] == 3
+    tool = add_tool(old)
+    sent = insert(old, "run", tool_id=tool, started_at=T, finished_at=T, adapter="web", adapter_version="1", result="sent")
+    insert(old, "capture_flow", run_id=sent, time=T, method="GET", host="h", path="/", raw_ref="data/traffic/run-1.flows#abc")
+    unfinished = add_run(old, tool)
+    add_message(old, sent, add_bait(old))
+    old.commit()
+    before = {table: [tuple(row) for row in old.execute(f"SELECT * FROM {table}")] for table in db.TABLES}
+    old.close()
+    path.chmod(0o600)
+
+    updated = db.connect(path)
+
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert shape(updated) == shape(conn)
+    assert updated.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and updated.execute("PRAGMA foreign_key_check").fetchall() == []
+    before["run"] = [row + (None, None, None) for row in before["run"]]
+    assert {table: [tuple(row) for row in updated.execute(f"SELECT * FROM {table}")] for table in db.TABLES} == before
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # The new rules hold in the updated file.
+    with pytest.raises(sqlite3.IntegrityError, match="is not complete"):
+        updated.execute("UPDATE run SET traffic = 'complete' WHERE id = ?", (unfinished,))
+    with updated:
+        updated.execute("UPDATE run SET traffic = 'partial' WHERE id = ?", (unfinished,))
+    with pytest.raises(sqlite3.IntegrityError, match="are recorded once"):
+        updated.execute("UPDATE run SET traffic = NULL WHERE id = ?", (unfinished,))
+    updated.close()
+    reopened = db.connect(path)  # opening it again changes nothing
+    assert reopened.execute("SELECT count(*) FROM run WHERE traffic IS NOT NULL").fetchone()[0] == 1
+    reopened.close()
+
+
+def test_the_kept_version_3_schema_is_what_the_update_starts_from(tmp_path):
+    old = sqlite3.connect(tmp_path / "old.sqlite")
+    old.executescript(V3_SCHEMA.read_text())
+    assert old.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert {row[1] for row in old.execute("PRAGMA table_info(run)")} & {"traffic_file", "interrupted", "traffic"} == set()
+    assert old.execute("SELECT count(*) FROM sqlite_master WHERE name = 'safety_stop'").fetchone()[0] == 1
     old.close()
