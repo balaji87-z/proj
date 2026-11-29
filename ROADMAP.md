@@ -58,7 +58,7 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 
 | Task | State |
 | --- | --- |
-| 1. Database | Built. Version 2 added the owner checks; an older database is brought up to date when it is opened |
+| 1. Database | Built. Version 2 added the owner checks; an older database is brought up to date when it is opened. An update that fails leaves the file as it was and usable |
 | 2. Bait maker | Partly: bait can be stored; nothing makes the values yet |
 | 3. Web adapter | Partly: the adapter and 5 of 20 sites; it does not send bait or save the message yet |
 | 4. Traffic capture | Built for website runs: every request is saved, searched for the bait, labelled first party or third party against the website being tested, and given an owner where one can be verified. The owner comes from an exact match of the host's registered name in the DuckDuckGo Tracker Radar entity list, or from the tool record for the tool's own site; in every other case it stays unknown. The report counts traffic as verified only when the owner is known and is not the tool's own. For a site the list does not know, a person can record the owner together with where it was verified, correct that record with a new one, or take it back. Every stored owner points to the record of how it was verified (the copy of the list, the tool record, or the person's source); the database refuses an owner without one, and a name without one, or one that was taken back, is shown as unknown and never counts. Open: a way for a person to overrule an entry of the list that is wrong; who made a manual check is not stored, because the project has one owner; a person still confirms the owner before any claim |
@@ -67,6 +67,16 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 | 7. Daily runs | Partly: the daily limit and the recording of failed and blocked runs; no schedule, retry or breakage report |
 | 8. Alarm notification | Not started |
 | 9. Private report | Built in a basic form. It also lists, for each tool, the owners of the sites its test runs contacted, with "owner unknown" where none is verified, and the owners that a person recorded with their sources |
+
+A test pass on 2026-11-29 over the owner checks, the report and the update of a version 1 database found three faults, now fixed and covered by tests:
+
+- An update of the database that failed half way changed nothing, but kept the file locked until the program ended.
+- A check of an owner that replaces itself, which only hand-written SQL can make, made the report run for ever. It now reads as owner unknown.
+- A line break in an owner's name or in a source broke the tables of the report. Names and sources are now stored on one line, and the report keeps every cell on one line.
+
+Also changed: the tool's own owner is recognised whatever the capital letters, spaces and punctuation in the name, so "Example Chat, Inc." and "example chat inc" are one owner. The commands of the runner, the report, the database and the owners now have tests too.
+
+Open, for the owner to decide: when nobody has recorded who runs a tool and the list does not know the tool's site, the report cannot tell that a host belongs to the tool itself. Today such a host counts as another company once its owner is verified. The stricter choice is to count no traffic for a tool until its operator is recorded.
 
 ## Release 3: version 0.2 (Telegram bots and extensions)
 

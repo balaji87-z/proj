@@ -4,6 +4,8 @@ import hashlib
 import json
 import sqlite3
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -391,6 +393,83 @@ def test_a_download_that_fails_or_is_not_a_list_leaves_the_old_list_in_place(tmp
         fetch(target, url=bad.as_uri())
 
     assert {path.name: path.read_bytes() for path in target.parent.iterdir()} == before
+
+
+def test_names_and_sources_are_stored_on_one_line(conn):
+    listed = OwnerList.parse(json.dumps({"  Example \n Ads   Ltd ": {"properties": ["ads.example", "", " "]}}))
+    assert listed.sites == {"ads.example": "Example Ads Ltd"}
+
+    check = record_owner(conn, "unlisted.example", " Unlisted\nMedia   BV ", "its legal notice,\n read 2026-12-02 ")
+    assert manual_check(conn, "unlisted.example")[2:5] == ("Unlisted Media BV", "manual", "its legal notice, read 2026-12-02")
+    assert record_owner(conn, "unlisted.example", "Unlisted Media BV", "its legal notice, read 2026-12-02") == check
+    withdraw_owner(conn, "unlisted.example", "a\tmistake\n")
+    assert manual_check(conn, "unlisted.example")[2:5] == (None, "manual", "a mistake")
+    assert identify("www.chat.example", None, SITE, " Chat\nOperator  Pvt ") == "Chat Operator Pvt"
+
+
+def test_checks_that_replace_each_other_in_a_circle_name_no_owner(conn):
+    """The code never writes such checks, but the database accepts one that replaces itself."""
+    good = record_owner(conn, "unlisted.example", "Unlisted Media BV", "its legal notice")
+    with conn:
+        conn.execute(
+            "INSERT INTO owner_check (id, site, owner, method, source, checked_at, replaces_id) "
+            "VALUES (50, 'circle.example', 'Circle Media BV', 'manual', 'hand-written SQL', ?, 50)",
+            (db.utc_now(),),
+        )
+
+    current = current_checks(conn)
+
+    assert current[50][:5] == (50, "circle.example", None, "manual", "hand-written SQL")
+    assert current[good].owner == "Unlisted Media BV"
+
+
+def test_a_stored_request_without_a_host_name_stays_unknown(conn):
+    add_run(conn, add_tool(conn, operator="Chat Operator Pvt"), ["", "www.chat.example"])
+
+    assert label_flows(conn, LIST) == Labelled(known=1, unknown=1)
+    assert stored(conn) == [("", None), ("www.chat.example", "Example Chat GmbH")]
+
+
+def test_the_fetch_command_saves_the_list_or_says_why_it_could_not(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "source.json"
+    monkeypatch.setattr(owners, "fetch", lambda: fetch(owners.LIST_PATH, url=source.as_uri()))
+
+    assert owners.main(["fetch"]) == 1
+    assert "The ownership list was not fetched:" in capsys.readouterr().out
+    assert not (tmp_path / "data").exists()
+
+    source.write_text("<html>Not found</html>")
+    assert owners.main(["fetch"]) == 1
+    assert "The ownership list was not fetched: the ownership list is not JSON" in capsys.readouterr().out
+
+    source.write_text(json.dumps(ENTITY_MAP))
+    assert owners.main(["fetch"]) == 0
+    assert f"Ownership list saved to {owners.LIST_PATH}: 5 companies, 8 sites" in capsys.readouterr().out
+    assert OwnerList.load().sites == LIST.sites
+
+
+def test_recording_without_a_list_on_disk_works_and_says_that_the_list_was_not_consulted(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    conn = db.connect()
+    add_run(conn, add_tool(conn), ["px.ads.example"])
+
+    assert owners.main(["record", "ads.example", "Named By A Person", "its legal notice"]) == 0
+
+    said = capsys.readouterr().out
+    assert "No ownership list is on disk, so it was not checked whether the list names this site." in said
+    assert "1 stored requests now have an owner; for 0 the owner is unknown" in said
+    assert checks_behind(conn) == [("px.ads.example", "Named By A Person", "manual", "its legal notice", "ads.example")]
+    conn.close()
+
+
+def test_the_owners_command_runs_as_a_program(tmp_path):
+    usage = subprocess.run([sys.executable, "-m", "canarychat.owners"], cwd=tmp_path, capture_output=True, text=True)
+    label = subprocess.run([sys.executable, "-m", "canarychat.owners", "label"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert (usage.returncode, label.returncode) == (2, 1), usage.stderr + label.stderr
+    assert usage.stdout.startswith("Usage:") and "the ownership list cannot be read" in label.stdout
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_label_command_fills_in_the_stored_requests(tmp_path, monkeypatch, capsys):

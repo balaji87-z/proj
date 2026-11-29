@@ -283,7 +283,8 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     """Open the database, creating the file and its tables on first use.
 
     A database made by an older version of this code is brought up to date first. Each step only adds
-    tables, fields and rules, and happens completely or not at all.
+    tables, fields and rules, and happens completely or not at all. If a step fails, the file is left
+    as it was and is not kept open.
     """
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -294,12 +295,22 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version == 0:
-        conn.executescript(f"BEGIN;\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
-        version = SCHEMA_VERSION
-    while version in _MIGRATIONS:
-        conn.executescript(f"BEGIN;\n{_MIGRATIONS[version]}\nPRAGMA user_version = {version + 1};\nCOMMIT;")
-        version += 1
+    try:
+        if version == 0:
+            conn.executescript(f"BEGIN;\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
+            version = SCHEMA_VERSION
+        while version in _MIGRATIONS:
+            conn.executescript(f"BEGIN;\n{_MIGRATIONS[version]}\nPRAGMA user_version = {version + 1};\nCOMMIT;")
+            version += 1
+    except sqlite3.Error as failure:
+        # A step that stops half way leaves its transaction open. Without this the file would stay locked.
+        conn.rollback()
+        conn.close()
+        if version == 0:
+            raise
+        raise RuntimeError(
+            f"{path} could not be brought from schema version {version} to {version + 1}; nothing was changed"
+        ) from failure
     if version != SCHEMA_VERSION:
         conn.close()
         raise RuntimeError(f"{path} has schema version {version}; this code needs version {SCHEMA_VERSION}")

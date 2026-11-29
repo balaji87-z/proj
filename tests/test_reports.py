@@ -3,6 +3,8 @@
 import re
 import sqlite3
 import stat
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -86,8 +88,8 @@ def full_test(conn, tool, tag, minutes=0, days=0):
     return run
 
 
-def password_tried(conn, tag, days, cls="credential_use", raw='{"what": "password tried"}'):
-    alert = Alert(f"user-{tag}:pass-{tag}", "login_try", at(days=days), raw, source_ip="203.0.113.7")
+def password_tried(conn, tag, days, cls="credential_use", raw='{"what": "password tried"}', minutes=0):
+    alert = Alert(f"user-{tag}:pass-{tag}", "login_try", at(minutes, days), raw, source_ip="203.0.113.7")
     event_id = record_event(conn, alert)
     with conn:
         conn.execute("UPDATE canary_event SET class = ? WHERE id = ?", (cls, event_id))
@@ -344,6 +346,77 @@ def test_a_name_stored_without_a_record_of_how_it_was_verified_never_counts(conn
     updated.close()
 
 
+@pytest.mark.parametrize("operator, recorded_as", [
+    ("Alpha Chat GmbH", "alpha chat gmbh"),
+    ("Alpha Chat, GmbH.", "Alpha Chat GmbH"),
+    ("Alpha  Chat GmbH", "Alpha-Chat GmbH"),
+])
+def test_the_tools_own_owner_is_recognised_however_a_person_spelled_it(conn, operator, recorded_as):
+    tool = two_runs_with_bait_going_to(conn, "cdn.alpha-static.invalid")
+    with conn:
+        conn.execute("UPDATE tool SET operator = ? WHERE id = ?", (operator, tool))
+    record_owner(conn, "alpha-static.invalid", recorded_as, "its legal notice", checked_at=at(2, days=1))
+    label_flows(conn, None)
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert "this host has the same owner as the tool, so it does not show another company" in section(report, 4)
+    assert "(the tool's own owner) | 0 |" in section(report, 7)
+
+
+def test_a_name_or_source_with_line_breaks_does_not_break_the_report(conn):
+    tool = two_runs_with_bait_going_to(conn, "px.unlisted.invalid")
+    with conn:
+        conn.execute("UPDATE tool SET name = 'alpha\nchat' WHERE id = ?", (tool,))
+    record_owner(conn, "unlisted.invalid", "Unlisted\nMedia  BV", "its legal notice\nread 2026-12-04 | page 2", checked_at=at(2, days=1))
+    label_flows(conn, None)
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert conn.execute("SELECT owner, source FROM owner_check WHERE method = 'manual'").fetchone()[:] == ("Unlisted Media BV", "its legal notice read 2026-12-04 | page 2")
+    assert "| unlisted.invalid | Unlisted Media BV | its legal notice read 2026-12-04 \\| page 2 | 2026-12-04T12:02:00.000Z |" in section(report, 7)
+    assert "| alpha chat | 2 | 2 | 2 | Unlisted Media BV | 0 |" in section(report, 7)
+    columns = None
+    for line in report.splitlines():
+        if line.startswith("|"):
+            cells = len(re.findall(r"(?<!\\)\|", line))
+            assert columns in (None, cells), line
+            columns = cells
+        else:
+            assert not line.startswith(("chat", "Media", "read 2026")), line  # the rest of a cell that was cut in two
+            columns = None
+
+
+def test_checks_that_replace_each_other_in_a_circle_name_no_owner_and_do_not_stop_the_report(conn):
+    """The code never writes such checks, but the database accepts one that replaces itself."""
+    two_runs_with_bait_going_to(conn, "px.unlisted.invalid")
+    with conn:
+        conn.execute(
+            "INSERT INTO owner_check (id, site, owner, method, source, checked_at, replaces_id) "
+            "VALUES (50, 'unlisted.invalid', 'Unlisted Media BV', 'manual', 'hand-written SQL', ?, 50)",
+            (at(2),),
+        )
+        conn.execute("UPDATE capture_flow SET host_owner = 'Unlisted Media BV', owner_check_id = 50 WHERE host = 'px.unlisted.invalid'")
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert "px.unlisted.invalid (owner unknown) in 2 run(s)" in section(report, 4)
+    assert "Unlisted Media BV" not in report
+
+
+def test_the_report_command_writes_a_private_report_into_the_data_folder(tmp_path):
+    done = subprocess.run([sys.executable, "-m", "canarychat.reports"], cwd=tmp_path, capture_output=True, text=True)
+
+    assert done.returncode == 0, done.stderr
+    written = list((tmp_path / "data" / "reports").iterdir())
+    assert [path.name for path in written] == [f"experiment-{db.utc_now()[:10]}.md"]
+    assert stat.S_IMODE(written[0].stat().st_mode) == 0o600
+    assert done.stdout.startswith("# CanaryChat experiment report") and "No traffic has been captured." in done.stdout
+    assert done.stdout.rstrip().endswith(f"Written to {Path('data') / 'reports' / written[0].name}")
+
+
 def test_without_traffic_the_report_says_so(conn):
     add_run(conn, add_tool(conn, "alpha-chat"))
 
@@ -362,6 +435,17 @@ def test_a_used_password_is_verified_when_every_database_check_passes(conn):
     assert "1 observation(s) passed every check the database can make" in report
     assert "A person must still make the remaining checks" in report
     assert "Control bait: Silent. 1 control bait(s) made, none accessed." in report
+
+
+@pytest.mark.parametrize("minutes, days, gap", [
+    (10, 0, "10 minute(s)"), (119, 0, "119 minute(s)"), (300, 0, "5 hours"), (0, 1, "24 hours"), (0, 2, "2 days"), (0, 30, "30 days"),
+])
+def test_the_time_between_the_message_and_the_access_is_given_in_fitting_units(conn, minutes, days, gap):
+    control_bait(conn)
+    full_test(conn, add_tool(conn, "alpha-chat"), "a1")
+    password_tried(conn, "a1", days=days, minutes=minutes)
+
+    assert f"(strong evidence), {gap} after the message |" in section(build_report(conn, now=at(days=31)), 3)
 
 
 @pytest.mark.parametrize(
@@ -440,11 +524,13 @@ def test_the_self_test_line_says_whether_silence_means_anything(conn):
     values = [BaitValue("link", "https://s1.local-test.invalid/notes", "local-test")]
     store_bait(conn, "self_test", values, created_at=at())
     failed = section(build_report(conn, now=at(days=1)), 2)
+    waiting = section(build_report(conn, now=at(5)), 2)
     record_event(conn, Alert("https://s1.local-test.invalid/notes", "link_open", at(1), "{}"))
     passed = section(build_report(conn, now=at(5)), 2)
     record_event(conn, Alert("https://s1.local-test.invalid/notes", "link_open", at(days=3), "{}"))
     stray = section(build_report(conn, now=at(days=4)), 2)
 
+    assert "Passed on 0 of 1 day(s) it was run. Today: waiting (no alarm yet for: link)." in waiting
     assert "Passed on 0 of 1 day(s) it was run. Today: not run. It is not known that an alarm would reach" in failed
     assert "Passed on 1 of 1 day(s) it was run, last on 2026-12-03. Today: passed." in passed
     assert "Self-test bait was accessed 1 time(s) outside our own self-test" in stray

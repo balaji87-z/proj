@@ -184,10 +184,11 @@ The incidents that support a finding. One incident supports at most one finding.
 ## 4. How the database stores and checks this
 
 - One SQLite file, by default `data/canarychat.sqlite`, readable by its owner only. `uv run python -m canarychat.db` creates it.
-- A database made by an older version of the code is brought up to date when it is opened. Each step only adds tables, fields and rules, and happens completely or not at all. The current version is 2: it added owner_check and the link to it.
+- A database made by an older version of the code is brought up to date when it is opened. Each step only adds tables, fields and rules, and happens completely or not at all; a step that fails leaves the file as it was. The current version is 2: it added owner_check and the link to it.
 - Times are text such as `2026-12-03T09:15:02.123Z`: always UTC, always milliseconds, so sorting the text sorts by time. Dates are text such as `2026-12-03`.
 - Yes and no fields (bait_seen, control_ok) hold 1 or 0.
 - The database itself refuses: a link to a record that does not exist; a value outside the lists in section 2; a time in another format; a second message for the same bait; a message that carries control or self-test bait; the same bait value twice; deleting any record; an owner on a request without the check that verified it; and changing a check of an owner.
+- Not refused: a check written by hand that replaces itself. No code writes one, and reports read it as owner unknown.
 
 Not decided: how rule 1 applies to fields that are filled in later. Today the database blocks deleting but not changing.
 Some fields are empty when the record is written (run.finished_at, message.answer, bait.retired_at, canary_event.class, disclosure.reply), and tool.status and finding.state change over time.

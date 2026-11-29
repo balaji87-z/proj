@@ -200,15 +200,20 @@ def _flows_by_owner(conn, until):
     return list(groups.values())
 
 
+def _name_key(name: str) -> str:
+    """A company name without case, spaces and punctuation, so that "Example Ads, Inc." equals "example ads inc"."""
+    return "".join(letter for letter in name.casefold() if letter.isalnum())
+
+
 def _own_owners(conn, flows):
-    """For each tool, the names under which the tool itself appears as an owner, in lower case."""
+    """For each tool, the names under which the tool itself appears as an owner, as _name_key gives them."""
     own = {}
     for row in conn.execute("SELECT id, operator FROM tool WHERE operator IS NOT NULL"):
-        if row["operator"].strip():
-            own.setdefault(row["id"], set()).add(row["operator"].strip().casefold())
+        if _name_key(row["operator"]):
+            own.setdefault(row["id"], set()).add(_name_key(row["operator"]))
     for flow in flows:
         if flow["party"] == "first" and flow["check"]:
-            own.setdefault(flow["tool_id"], set()).add(flow["check"].owner.casefold())
+            own.setdefault(flow["tool_id"], set()).add(_name_key(flow["check"].owner))
     return own
 
 
@@ -227,7 +232,7 @@ def _traffic(conn, until):
         if check is None:
             # A third party label says only that the host is on another site than the tool's.
             problems.append(flow["unverified"])
-        elif check.owner.casefold() in own.get(flow["tool_id"], ()):
+        elif _name_key(check.owner) in own.get(flow["tool_id"], ()):
             problems.append("this host has the same owner as the tool, so it does not show another company")
         if runs < RUNS_NEEDED:
             problems.append(f"seen in {runs} run; {RUNS_NEEDED} separate runs are needed")
@@ -259,7 +264,7 @@ def _contacts(conn, until):
             continue
         if flow["check"] is None:
             tool["unknown"].add(site_of(flow["host"]) or flow["host"])
-        elif flow["check"].owner.casefold() in own.get(flow["tool_id"], ()):
+        elif _name_key(flow["check"].owner) in own.get(flow["tool_id"], ()):
             tool["owners"].add(f"{flow['check'].owner} (the tool's own owner)")
         else:
             tool["owners"].add(flow["check"].owner)
@@ -478,7 +483,8 @@ def _open_tests(tests):
 
 def _table(headers, rows):
     def line(cells):
-        return "| " + " | ".join(str(cell).replace("|", "\\|") for cell in cells) + " |"
+        # A line break or a bar inside a cell would break the table.
+        return "| " + " | ".join(" ".join(str(cell).split()).replace("|", "\\|") for cell in cells) + " |"
 
     return [line(headers), line(["---"] * len(headers)), *[line(row) for row in rows]]
 

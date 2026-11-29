@@ -1,6 +1,8 @@
 import re
 import sqlite3
 import stat
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -461,4 +463,98 @@ def test_a_database_from_version_1_is_brought_up_to_date_and_keeps_its_records(t
     reopened = db.connect(tmp_path / "old.sqlite")
     assert reopened.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 2
     reopened.close()
+
+
+def test_every_record_of_a_version_1_database_is_still_there_after_the_update(tmp_path):
+    path = tmp_path / "old.sqlite"
+    old = sqlite3.connect(path)
+    old.executescript(V1_SCHEMA.read_text())
+    tool = add_tool(old)
+    run = add_run(old, tool)
+    bait = add_bait(old)
+    add_message(old, run, bait)
+    event = add_event(old, add_value(old, bait))
+    incident = add_incident(old, tool)
+    finding = add_finding(old, tool)
+    insert(old, "capture_flow", run_id=run, time=T, method="GET", host="h", path="/", party="third", bait_seen=1,
+           bait_encoding="plain", raw_ref="r")
+    insert(old, "incident_event", canary_event_id=event, incident_id=incident)
+    insert(old, "finding_incident", incident_id=incident, finding_id=finding)
+    insert(old, "disclosure", finding_id=finding, sent_to="maker", sent_at=T, shared="s", publish_after="2027-01-05")
+    old.commit()
+    old_tables = [table for table in db.TABLES if table != "owner_check"]
+    before = {table: [tuple(row) for row in old.execute(f"SELECT * FROM {table}")] for table in old_tables}
+    old.close()
+    path.chmod(0o600)  # as the code of version 1 made it
+    assert all(len(rows) == 1 for rows in before.values())
+
+    updated = db.connect(path)
+
+    after = {table: [tuple(row) for row in updated.execute(f"SELECT * FROM {table}")] for table in old_tables}
+    before["capture_flow"] = [row + (None,) for row in before["capture_flow"]]  # the new field, empty
+    assert after == before
+    assert updated.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert updated.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # The old rules still hold, and the updated file takes new records of every kind.
+    with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
+        updated.execute("DELETE FROM capture_flow")
+    check = add_check(updated)
+    insert(updated, "capture_flow", run_id=run, time=T, method="GET", host="px.ads.example", path="/", raw_ref="r",
+           host_owner="Example Ads Ltd", owner_check_id=check)
+    updated.close()
+
+
+def test_an_update_that_fails_changes_nothing_and_leaves_the_file_usable(tmp_path, monkeypatch):
+    path = tmp_path / "old.sqlite"
+    old_database(path)
+    before = path.read_bytes()
+    monkeypatch.setitem(db._MIGRATIONS, 1, db._MIGRATIONS[1] + "\nCREATE TABLE tool (id INTEGER);\n")
+
+    with pytest.raises(RuntimeError, match="could not be brought from schema version 1 to 2; nothing was changed"):
+        db.connect(path)
+
+    assert path.read_bytes() == before
+    check = sqlite3.connect(path, timeout=0)
+    assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert check.execute("SELECT count(*) FROM sqlite_master WHERE name = 'owner_check'").fetchone()[0] == 0
+    # The failed try does not keep the file locked: it can be written to at once.
+    check.execute("UPDATE tool SET name = 'still writable'")
+    check.commit()
+    check.close()
+    monkeypatch.undo()
+    updated = db.connect(path)
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert updated.execute("SELECT name FROM tool").fetchone()[0] == "still writable"
+    assert updated.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 2
+    updated.close()
+
+
+def test_a_file_that_is_not_our_database_is_refused_and_not_kept_open(tmp_path):
+    path = tmp_path / "other.sqlite"
+    other = sqlite3.connect(path)
+    other.execute("CREATE TABLE tool (anything)")
+    other.commit()
+    other.close()
+
+    with pytest.raises(sqlite3.OperationalError, match="already exists"):
+        db.connect(path)
+
+    other = sqlite3.connect(path, timeout=0)
+    other.execute("INSERT INTO tool VALUES (1)")
+    other.commit()
+    assert [row[0] for row in other.execute("SELECT name FROM sqlite_master")] == ["tool"]
+    other.close()
+
+
+def test_the_database_command_creates_a_new_file_and_updates_an_old_one(tmp_path):
+    old_database(tmp_path / "old.sqlite")
+
+    for name in ("new.sqlite", "old.sqlite"):
+        done = subprocess.run([sys.executable, "-m", "canarychat.db", name], cwd=tmp_path, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == f"Database ready at {name} (schema version 2, 13 tables)"
+        check = sqlite3.connect(tmp_path / name)
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        check.close()
 

@@ -71,11 +71,12 @@ class OwnerList:
         disputed = set()
         for company, entry in entities.items():
             listed = entry.get("properties") if isinstance(entry, dict) else None
-            if not company.strip() or not isinstance(listed, list) or not all(isinstance(site, str) for site in listed):
+            company = _tidy(company)
+            if not company or not isinstance(listed, list) or not all(isinstance(site, str) for site in listed):
                 raise OwnerListError("the ownership list is not an entity map")
             for site in listed:
                 site = site.strip().rstrip(".").lower()
-                if sites.setdefault(site, company) != company:
+                if site and sites.setdefault(site, company) != company:
                     disputed.add(site)
         # A site listed under two companies has no owner we can rely on.
         for site in disputed:
@@ -99,6 +100,11 @@ class OwnerList:
         return self.sites.get(site) if site else None
 
 
+def _tidy(text: str) -> str:
+    """A name or a source on one line, without spaces around it or runs of spaces inside it."""
+    return " ".join(text.split())
+
+
 def identify(host: str, owners: OwnerList | None, website: str | None = None, operator: str | None = None) -> str | None:
     """The owner of a host, or None when it cannot be verified.
 
@@ -108,7 +114,7 @@ def identify(host: str, owners: OwnerList | None, website: str | None = None, op
     listed = owners.owner_of(host) if owners else None
     if listed:
         return listed
-    operator = (operator or "").strip()
+    operator = _tidy(operator or "")
     site = site_of(host)
     if operator and website and site and site == site_of(website):
         return operator
@@ -142,11 +148,16 @@ def current_checks(conn: sqlite3.Connection, until: str | None = None) -> dict[i
     checks = {row["id"]: Check(*tuple(row)[:6]) for row in rows}
     replaced_by = {row["replaces_id"]: row["id"] for row in rows if row["replaces_id"] is not None}
     current = {}
-    for check_id in checks:
-        last = check_id
+    for check_id, check in checks.items():
+        last, passed = check_id, {check_id}
         while last in replaced_by:
             last = replaced_by[last]
-        current[check_id] = checks[last]
+            if last in passed:
+                # Checks that replace each other in a circle name no owner. Only hand-written SQL can make them.
+                last = None
+                break
+            passed.add(last)
+        current[check_id] = checks[last] if last is not None else check._replace(owner=None)
     return current
 
 
@@ -176,7 +187,7 @@ def record_owner(
     A second check of the same site replaces the first.
     """
     site = site_of(host)
-    owner, source = owner.strip(), source.strip()
+    owner, source = _tidy(owner), _tidy(source)
     if not site:
         raise ValueError("no host name was given")
     if not owner:
@@ -195,7 +206,7 @@ def record_owner(
 def withdraw_owner(conn: sqlite3.Connection, host: str, reason: str, checked_at: str | None = None) -> int:
     """Take back the owner a person recorded for a site, so that it is unknown again. Returns the ID of the new check."""
     site = site_of(host)
-    reason = reason.strip()
+    reason = _tidy(reason)
     earlier = manual_check(conn, site) if site else None
     if not earlier or earlier.owner is None:
         raise ValueError(f"no owner recorded by a person is in place for {site or 'this host'}")
@@ -335,10 +346,10 @@ def main(arguments: list[str]) -> int:
             if owners is None:
                 print("No ownership list is on disk, so it was not checked whether the list names this site.")
             check = record_owner(conn, values[0], values[1], values[2], owners)
-            print(f"Check {check}: {site_of(values[0])} is owned by {values[1].strip()}. Source: {values[2].strip()}")
+            print(f"Check {check}: {site_of(values[0])} is owned by {_tidy(values[1])}. Source: {_tidy(values[2])}")
         elif command == "withdraw":
             check = withdraw_owner(conn, values[0], values[1])
-            print(f"Check {check}: the owner of {site_of(values[0])} is unknown again. Reason: {values[1].strip()}")
+            print(f"Check {check}: the owner of {site_of(values[0])} is unknown again. Reason: {_tidy(values[1])}")
         done = label_flows(conn, owners)
     except ValueError as refused:
         print(f"Not recorded: {refused}")

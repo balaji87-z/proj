@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import ipaddress
 import json
+import re
 import socket
 import ssl
 import stat
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from canarychat import db
+from canarychat import db, runner
 from canarychat.adapters import Adapter
 from canarychat.adapters.web import WebAdapter
 from canarychat.capture import Capture, CaptureError, party_of, read_requests, save_requests, site_of
@@ -605,4 +606,35 @@ def test_a_run_uses_the_owner_a_person_recorded_for_a_site_the_list_does_not_kno
         ("127.0.0.1", None, None, None),
         ("localhost", "Example Tracker Ltd", "manual", "its legal notice"),
     ]
+
+
+def test_the_check_command_records_each_run_and_says_where_the_question_went(tmp_path, monkeypatch, capsys, site):
+    class Broken(FakeAdapter):
+        name = "broken"
+        url = "http://broken.invalid/"
+
+        def open(self):
+            raise RuntimeError("the page did not load")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner, "SITES", {"local": lambda: local_adapter(site), "broken": Broken})
+    conn = db.connect()
+    record_owner(conn, "localhost", "Example Tracker Ltd", "its legal notice")
+
+    assert runner.main(["nowhere"]) == 2
+    assert "Unknown site: nowhere. Known sites: local, broken" in capsys.readouterr().out
+    assert runner.main([]) == 1  # one of the two sites failed
+
+    said = capsys.readouterr().out
+    assert "No ownership list, so owners stay unknown." in said
+    assert "local: sent, answer: noted" in said
+    assert re.search(r"\d+ requests captured: \d+ first party, 1 third party on 1 other site\(s\), owner known for 1\n", said)
+    assert "the question was seen going to: 127.0.0.1 (first party, owner unknown), localhost (third party, Example Tracker Ltd)" in said
+    assert "broken: failed (open: RuntimeError)" in said and "did not load" not in said
+    runs = conn.execute("SELECT tool.name, tool.address, run.result FROM run JOIN tool ON tool.id = run.tool_id ORDER BY run.id").fetchall()
+    assert [tuple(row) for row in runs] == [("local", f"{site}/page", "sent"), ("broken", "http://broken.invalid/", "failed")]
+    # The question holds no bait, so no stored request says that bait was seen.
+    assert conn.execute("SELECT count(*) FROM capture_flow WHERE bait_seen IS NOT NULL").fetchone()[0] == 0
+    assert runner.main(["local"]) == 0
+    conn.close()
 
