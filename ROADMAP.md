@@ -27,7 +27,7 @@ Check before release 2: 20 websites confirmed, 20 bots listed, and the nine PRD 
 
 Goal: prove the method works end to end at the smallest size.
 
-1. Create 5 bait links by hand on Canarytokens, plus 1 control link (sent to nobody) and 1 self-test link.
+1. Create 5 bait links by hand on Canarytokens, plus 1 control link (sent to nobody) and 1 self-test link. The steps are in CANARYTOKENS-SETUP.md.
 2. Open the self-test link ourselves and confirm the alarm arrives.
 3. Send one message to each of 5 websites in a clean browser with traffic capture on.
 4. Save the traffic and list every company each site contacted.
@@ -36,7 +36,16 @@ Goal: prove the method works end to end at the smallest size.
 Check: for each of the 5 sites, a list of the companies its page sent the message to; the self-test alarm arrived; the control link stayed silent.
 Needs from the owner: an email address where alarms are sent.
 
-State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3). The web adapter sent a question with no bait to each of the 5 sites with traffic capture on, and read the answer.
+State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3).
+
+| Step | State |
+| --- | --- |
+| 1. Seven links | Prepared, not done. Built: an empty private file for the seven links (`data/canarytokens.toml`, never committed, readable by the owner only), a check of that file, and a command that stores the links as bait, the control link first. None of them uses the internet, and none prints a link. The check refuses a file that others can read, a link that is not a Canarytokens link, the same link or memo twice, and anything but 5 website links, 1 control link and 1 self-test link. Waiting for the owner: the email address, and making the links by hand (CANARYTOKENS-SETUP.md) |
+| 2. Self-test | Not done. The stored self-test link must be opened within 45 minutes of storing it. Missing: a command that records the alert email in the database. Until it exists the report shows that day's self-test as failed even when the email arrived |
+| 3. One message to each website | Not done. The web adapter sent a question with no bait to each of the 5 sites with traffic capture on, and read the answer. The runner cannot put bait into a message yet |
+| 4. Companies each site contacted | Built, tried on traffic without bait (see below) |
+| 5. One-page result | Not done |
+
 For step 4, each captured request now says whether it went to the tested site or to another site, and names the company that owns the other site where the ownership list knows it. The private report lists these companies for each tool. A site the list does not know is shown as "owner unknown" until a person looks the owner up and records it with the source that verified it.
 
 ## Release 2: version 0.1 (websites)
@@ -59,7 +68,7 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 | Task | State |
 | --- | --- |
 | 1. Database | Built. Version 2 added the owner checks; an older database is brought up to date when it is opened. An update that fails leaves the file as it was and usable |
-| 2. Bait maker | Partly: bait can be stored; nothing makes the values yet |
+| 2. Bait maker | Partly: bait can be stored, and the seven hand-made links of release 1 can be checked and stored from a private file; nothing makes the values yet |
 | 3. Web adapter | Partly: the adapter and 5 of 20 sites; it does not send bait or save the message yet |
 | 4. Traffic capture | Built for website runs: every request is saved, searched for the bait, labelled first party or third party against the website being tested, and given an owner where one can be verified. The owner comes from an exact match of the host's registered name in the DuckDuckGo Tracker Radar entity list, or from the tool record for the tool's own site; in every other case it stays unknown. The report counts traffic as verified only when the owner is known and is not the tool's own, and only for a tool whose own operator is verified: a check that stands names the owner of the tool's own site. For a site the list does not know, a person can record the owner together with where it was verified, correct that record with a new one, or take it back. Every stored owner points to the record of how it was verified (the copy of the list, the tool record, or the person's source); the database refuses an owner without one, and a name without one, or one that was taken back, is shown as unknown and never counts. Open: a way for a person to overrule an entry of the list that is wrong; who made a manual check is not stored, because the project has one owner; a person still confirms the owner before any claim |
 | 5. Receivers and matcher | Partly: an alert in hand is recorded and traced to its tool; no real receiver is connected |

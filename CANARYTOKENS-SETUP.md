@@ -1,0 +1,114 @@
+# Canarytokens setup for release 1
+
+Last updated 2026-11-29. This is the setup for steps 1 and 2 of release 1 in [ROADMAP.md](ROADMAP.md).
+Status: prepared, not carried out. No link has been made, no bait has been sent and no website has been contacted.
+
+## 1. What is set up
+
+Seven links, made by hand on the free Canarytokens service. Each link raises an alarm when anything opens it.
+
+| Entry in the file | How many | Who gets it | What an alarm means |
+| --- | --- | --- | --- |
+| `tool.<website>` | 5, one per website | One message to that website, later, and nobody else | The message was kept and something opened the link. The evidence rules decide what may be claimed |
+| `control` | 1 | Nobody | Our own file or database got out. Results are not trusted until the cause is found |
+| `self_test` | 1 | Nobody. We open it ourselves, once | Nothing is wrong: it proves that an alarm reaches us |
+
+The five websites are the ones that have an adapter: deepai, toolbaz, aichatting, chatai and iask.
+
+## 2. What you need
+
+- An email address for the alarms. Use a separate address for the project, not a personal one (THREAT-MODEL.md, threat 12). Canarytokens sees this address.
+- About 20 minutes, in one sitting. The self-test link must be opened within 45 minutes of step 4.
+- `uv sync` done once (README.md).
+
+## 3. Rules that keep the bait worth something
+
+A link proves something only while it exists in exactly the places we know about (EVIDENCE-RULES.md section 4, check 4).
+
+1. A link lives in three places only: Canarytokens, the file `data/canarytokens.toml`, and the database after step 4.
+2. Never put a link into a chat, an email, a notes app, a search box or a browser's address bar. Each of them can open the link or keep a copy.
+3. Never give a link to an AI assistant, and that includes one that helps with this project. What the commands below print holds no link, so that output can be shared.
+4. Copy a link with the copy button on the Canarytokens page, and paste it straight into the file, in a plain text editor.
+5. Never open the control link. Not even once, to try it.
+6. Never open a website link. It goes into one message, later.
+7. Open the self-test link once, yourself, and only in step 5.
+8. No screenshot of a page that shows a link. Keep the project folder out of folders that sync to a cloud.
+9. After the last paste, copy some other text, so that no link stays on the clipboard.
+
+## 4. Steps
+
+No command here uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens.
+
+1. Write the empty file:
+
+   ```
+   uv run python -m canarychat.canarytokens init
+   ```
+
+   It writes `data/canarytokens.toml`, readable by you only. The `data` folder is never committed. An existing file is never replaced.
+
+2. Make the seven links. For each entry in the file, from top to bottom:
+
+   1. Go to https://canarytokens.org/ and choose the kind "Web bug" (a URL token).
+   2. Enter the project's email address.
+   3. As the reminder, enter the `memo` of the entry, exactly as the file has it, for example `cc-r1-control`. The alert email quotes it. The memos do not name the websites, so Canarytokens does not learn which tools are tested.
+   4. Create the token, copy the link it gives, and paste it between the quotes after `link =` of that entry.
+   5. Optional: if the page gives an address for managing the token, paste it after `manage =`. That page shows the history of the link, which is how the control link is shown to have stayed silent.
+
+   A link looks like `http://canarytokens.com/<some words>/<25 letters and digits>/<a file name>`. Keep it exactly as given.
+
+3. Check the file:
+
+   ```
+   uv run python -m canarychat.canarytokens check
+   ```
+
+   It names every entry and says `ready` or what is wrong. It stores nothing. When all seven are ready, it ends with:
+
+   ```
+   Ready: 5 website links, 1 control link and 1 self-test link. Nothing was stored and nothing was sent.
+   ```
+
+4. Store the links as bait in the database:
+
+   ```
+   uv run python -m canarychat.canarytokens store
+   ```
+
+   It stores the control link first and the self-test link last, and prints the time by which the self-test link must be opened. Running it again changes nothing.
+
+5. Self-test (step 2 of release 1). Before the time that step 4 printed, open the self-test link once, in a private browser window, and close the window. Wait for the alert email with the memo `cc-r1-self-test`.
+
+   - The email arrived: the alarm path works. Keep the email unchanged; it is the raw record of the event.
+   - No email after 45 minutes: look in the spam folder, then at the management page of the token. Do not go on to send bait: an alarm that does not arrive means real alarms would be lost too.
+   - Too late: make a new self-test link, put it in the file in place of the old one, and run `store` again.
+
+6. The control link needs nothing from you, ever. If an email with the memo `cc-r1-control` arrives, stop and do not send or publish anything (EVIDENCE-RULES.md section 4, check 2).
+
+## 5. What the check refuses
+
+| The check says | What to do |
+| --- | --- |
+| The file does not exist | Run `init` |
+| Other users of this computer can read it | `chmod 600 data/canarytokens.toml` |
+| It is not valid TOML | Look at the line it names; a quote is usually missing |
+| An entry is missing, or the file does not have 5 website links | Compare with `src/canarychat/canarytokens.example.toml` |
+| It has no link yet | Make the link for that entry |
+| Its link is not on canarytokens.com | Paste the link from the Canarytokens page, not the address of the page itself |
+| Its link does not hold exactly one token | The link was cut off or changed while copying; copy it again |
+| It has the same link as another entry | One link was pasted twice. The words around the token do not make a link different |
+| It has the same memo as another entry | Give every entry its own memo |
+
+## 6. If something goes wrong
+
+| What happened | What to do |
+| --- | --- |
+| A link was pasted somewhere it must not be | That link is spent. Make a new one with a new memo, such as `cc-r1-tool-1b`, change the entry, and run `check` and `store` again. Write down what happened and when |
+| The control link was opened by mistake | The same: a new control link with a new memo. An alert for the old memo is then explained by your note |
+| A wrong link was stored | Records are never deleted. The old bait stays in the database and is simply never sent |
+| The file was lost | The links are still in the database. A link that was never stored must be made again |
+
+## 7. Not built yet
+
+- Sending the website links (step 3 of release 1). The runner cannot put bait into a message yet.
+- Recording the self-test alert email in the database, and fetching alerts from Canarytokens. Until then the private report shows the self-test of that day as waiting and, after 45 minutes, as failed, even when the email arrived. The email is the proof.

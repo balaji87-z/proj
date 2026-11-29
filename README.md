@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, and a private experiment report. No bait has been sent yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, and the setup for the seven hand-made Canarytokens links of the one-day test. No link has been made and no bait has been sent yet.
 
 ## The idea in four lines
 
@@ -43,16 +43,17 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 | [THREAT-MODEL.md](THREAT-MODEL.md) | How the system itself could fail or be attacked |
 | [ETHICS-AND-LEGAL.md](ETHICS-AND-LEGAL.md) | What the system is allowed to do |
 | [ROADMAP.md](ROADMAP.md) | The releases, their tasks and checks |
+| [CANARYTOKENS-SETUP.md](CANARYTOKENS-SETUP.md) | How to make and store the seven bait links of the one-day test |
 
 ## Code
 
 | Path | What it holds |
 | --- | --- |
-| `src/canarychat/` | One module per part in [ARCHITECTURE.md](ARCHITECTURE.md) section 2 |
+| `src/canarychat/` | One module per part in [ARCHITECTURE.md](ARCHITECTURE.md) section 2, and `canarytokens.py` with its empty example file for the hand-made links of release 1 |
 | `src/canarychat/adapters/` | The web, Telegram and extension adapters |
 | `src/canarychat/adapters/sites/` | One small file per website |
 | `tests/` | pytest tests |
-| `data/` | The bait database, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
+| `data/` | The bait database, the file with the Canarytokens links, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
 
 Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
 
@@ -67,6 +68,9 @@ uv run python -m canarychat.owners label  # fills in the owners of stored reques
 uv run python -m canarychat.owners record SITE "OWNER" "WHERE IT WAS VERIFIED"  # a person records the owner of a site the list does not know
 uv run python -m canarychat.owners withdraw SITE "WHY"  # takes such a record back
 uv run python -m canarychat.reports  # writes the private experiment report to data/reports/
+uv run python -m canarychat.canarytokens init   # writes the empty private file data/canarytokens.toml (CANARYTOKENS-SETUP.md)
+uv run python -m canarychat.canarytokens check  # says what is missing or wrong in that file; uses no internet
+uv run python -m canarychat.canarytokens store  # stores its seven links as bait; sends nothing
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
 

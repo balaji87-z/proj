@@ -1,0 +1,51 @@
+# The Canarytokens links of release 1 (ROADMAP.md). How to fill this in: CANARYTOKENS-SETUP.md.
+#
+# This copy holds no link and is safe to share. The filled-in copy is PRIVATE: every link in it is live bait.
+# It lives at data/canarytokens.toml, which is never committed, and only you may read it.
+# Never put a link into a chat, an email, a notes app, a search box, a browser's address bar
+# or an AI assistant. Each of those can open the link or keep a copy, and then the bait proves nothing.
+#
+# For each entry:
+#   memo    The reminder to type into Canarytokens when you make the link, exactly as written here.
+#           The alert email quotes it, and that is how an alert is traced back to its entry.
+#   link    The link Canarytokens gives you. It looks like
+#           http://canarytokens.com/<some words>/<25 letters and digits>/<a file name>
+#   manage  Optional. The address of the link's management page on canarytokens.org, which shows its history.
+
+# Sent to nobody and opened by nobody. An alarm on it means that this file or the database got out.
+[control]
+memo = "cc-r1-control"
+link = ""
+manage = ""
+
+# Opened by you, once, within 45 minutes of storing it, to prove that an alarm reaches you.
+[self_test]
+memo = "cc-r1-self-test"
+link = ""
+manage = ""
+
+# One link per website. Each goes into one message to that website and nowhere else.
+[tool.deepai]
+memo = "cc-r1-tool-1"
+link = ""
+manage = ""
+
+[tool.toolbaz]
+memo = "cc-r1-tool-2"
+link = ""
+manage = ""
+
+[tool.aichatting]
+memo = "cc-r1-tool-3"
+link = ""
+manage = ""
+
+[tool.chatai]
+memo = "cc-r1-tool-4"
+link = ""
+manage = ""
+
+[tool.iask]
+memo = "cc-r1-tool-5"
+link = ""
+manage = ""

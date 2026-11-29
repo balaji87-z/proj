@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels and the owners of the hosts, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels and the owners of the hosts, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), the check and storing of the seven hand-made Canarytokens links of release 1 (CANARYTOKENS-SETUP.md; no link has been made yet), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -67,6 +67,7 @@ Requirement IDs such as B1 or W5 refer to PRD.md.
 | Leak board, block list | Public pages and files built from published findings and test counts | O1, O2, O4 |
 
 The notifier and the summary writer sit after the classifier, and host owners sit after traffic capture; they are left out of the drawing to keep it small.
+For release 1 the bait maker makes nothing: a person makes seven Canarytokens links by hand, and `canarytokens.py` checks the private file that holds them and stores them as bait (CANARYTOKENS-SETUP.md).
 Later parts, not in version 1.0: the Android adapter (R4), provider tracing (A3) and more languages (O5).
 
 ## 3. One test, step by step

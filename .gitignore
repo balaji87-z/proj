@@ -23,6 +23,8 @@ data/
 *.session-journal
 .env
 .env.*
+# The filled-in Canarytokens links, wherever a copy ends up. The empty canarytokens.example.toml is committed.
+canarytokens.toml
 
 # Local tools
 .ink/

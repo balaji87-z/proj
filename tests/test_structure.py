@@ -8,6 +8,7 @@ from canarychat.adapters import Adapter
 PARTS = [
     "runner",
     "bait",
+    "canarytokens",
     "messages",
     "adapters.web",
     "adapters.telegram",
