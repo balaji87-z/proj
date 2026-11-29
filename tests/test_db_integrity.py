@@ -322,6 +322,17 @@ def changed(*statements):
     return lambda path: by_hand(database(path), *statements)
 
 
+def with_a_log_beside_it(content):
+    """A file with the name of SQLite's write-ahead log, put beside a sound database by another program."""
+
+    def make(path):
+        log = database(path).with_name(path.name + "-wal")
+        log.write_bytes(content)
+        log.chmod(0o600)
+
+    return make
+
+
 EXTRA_RULE = "CREATE TRIGGER extra AFTER INSERT ON tool BEGIN SELECT 1; END"
 
 # name -> how the file is made, and words of the reason
@@ -345,6 +356,7 @@ UNSUPPORTED = {
     "the tables of version 3 under version 2": (lambda path: with_the_tables_of_version_3(path, 2), "it has schema version 2, and its tables and rules are not the ones this code makes for that version: a field safety_stop.bait_id that this code does not make"),
     "the tables of version 3 under version 1": (lambda path: with_the_tables_of_version_3(path, 1), "it has schema version 1, and its tables and rules are not the ones this code makes for that version: a field capture_flow.owner_check_id that this code does not make"),
     "write-ahead-log mode": (changed("PRAGMA journal_mode = WAL"), "it is in SQLite's write-ahead-log mode, which this code never sets"),
+    "a file named like a write-ahead log beside it": (with_a_log_beside_it(b"dummy: not a log at all" * 50), "test.sqlite-wal is beside it, which has the name of a write-ahead log"),
 }
 
 
@@ -376,6 +388,19 @@ def test_a_database_in_write_ahead_log_mode_gets_no_file_beside_it(path):
         db.connect(path)
 
     assert [file.name for file in path.parent.iterdir()] == [path.name]
+
+
+def test_an_empty_file_named_like_a_write_ahead_log_is_left_alone_and_the_database_is_used(path):
+    """SQLite takes an empty file of that name for no file, so nothing is written beside it and it is not removed."""
+    with_a_log_beside_it(b"")(path)
+    before = as_it_is(path.parent)
+
+    assert db.examine(path).sound
+    assert as_it_is(path.parent) == before
+    conn = db.connect(path)
+    assert conn.execute("SELECT count(*) FROM bait").fetchone()[0] == RECORDS
+    conn.close()
+    assert as_it_is(path.parent) == before
 
 
 def test_a_later_version_that_is_also_damaged_is_reported_as_both(path):

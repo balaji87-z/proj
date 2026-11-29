@@ -163,11 +163,11 @@ def test_the_database_is_opened_for_reading_only(path, disk, monkeypatch):
 
     db.backup(disk / "copy.sqlite", path)
 
-    partial = disk / "copy.sqlite.partial"
-    read_only = f"{partial.as_uri()}?mode=ro"
+    read_only = f"{(disk / 'copy.sqlite.partial').as_uri()}?mode=ro&immutable=1"
     assert [name for name in opened if "test.sqlite" in name] == [f"{path.as_uri()}?mode=ro"] * 2  # the look, the copy
-    # Only the new file is opened for writing; it is then looked at and compared, read-only too.
-    assert [name for name in opened if "test.sqlite" not in name] == [str(partial), read_only, read_only]
+    # SQLite makes the copy in memory. The new file is written by the program itself and is only read by SQLite,
+    # as a file that stands alone: once to look at it and once to compare its records.
+    assert [name for name in opened if "test.sqlite" not in name] == [":memory:", read_only, read_only]
 
 
 @pytest.mark.parametrize("version", OLD_SCHEMAS)
@@ -378,10 +378,10 @@ def test_a_copy_that_is_damaged_is_not_accepted_as_a_backup(path, disk, monkeypa
     before = as_it_is(path.parent)
     real_examine = db.examine
 
-    def look_at_a_copy_that_the_disk_spoiled(file, *more):
+    def look_at_a_copy_that_the_disk_spoiled(file, *more, **named):
         if Path(file).name.endswith(".partial"):
             write_over(file, PAGE * 5, bytes(range(256)) * (PAGE // 256))
-        return real_examine(file, *more)
+        return real_examine(file, *more, **named)
 
     monkeypatch.setattr(db, "examine", look_at_a_copy_that_the_disk_spoiled)
 
@@ -408,10 +408,10 @@ def test_a_copy_with_one_record_changed_is_not_accepted(path, disk, monkeypatch)
     database(path)
     real_examine = db.examine
 
-    def look_at_a_copy_with_a_changed_record(file, *more):
+    def look_at_a_copy_with_a_changed_record(file, *more, **named):
         if Path(file).name.endswith(".partial"):
             by_hand(file, "UPDATE capture_flow SET host = 'cdn7.example.invalid.' WHERE id = 8")
-        return real_examine(file, *more)
+        return real_examine(file, *more, **named)
 
     monkeypatch.setattr(db, "examine", look_at_a_copy_with_a_changed_record)
 
@@ -425,7 +425,7 @@ def test_a_copy_that_was_never_written_is_not_accepted(path, disk, monkeypatch):
     database(path)
     monkeypatch.setattr(db, "_copy_pages", lambda source, copy, progress: None)
 
-    with pytest.raises(db.BackupIncomplete, match="did not pass its check \\(it is an empty file"):
+    with pytest.raises(db.BackupIncomplete, match="did not pass its check \\(it carries no schema version and holds no tables"):
         db.backup(disk / "copy.sqlite", path)
 
     assert names_in(disk) == []
@@ -526,9 +526,7 @@ def test_a_backup_whose_program_is_killed_leaves_a_file_that_does_not_carry_the_
 
     killed_while_backing_up(path, disk / "copy.sqlite")
 
-    left = names_in(disk)
-    assert "copy.sqlite" not in left and "copy.sqlite.partial" in left
-    assert all(name.startswith("copy.sqlite.partial") for name in left)
+    assert names_in(disk) == ["copy.sqlite.partial"]  # no backup, and no journal either: SQLite keeps none for the copy
     assert mode_of(disk / "copy.sqlite.partial") == 0o600
     assert as_it_is(path.parent) == before
 
@@ -543,7 +541,7 @@ def test_what_a_killed_backup_left_is_never_taken_for_a_backup_and_is_not_writte
 
     assert str(refused.value) == (
         f"{disk / 'copy.sqlite.partial'} is in the way of a backup to {disk / 'copy.sqlite'}: "
-        "it is left from a backup that was cut off and is not a backup; it was not touched"
+        "it belongs to a backup that is being written at this moment or was cut off, and is not a backup; it was not touched"
     )
     assert as_it_is(disk) == left
     made = db.backup(disk / "another.sqlite", path)  # under another name the backup is made, whole
@@ -671,7 +669,7 @@ def test_a_file_that_appears_under_the_working_name_at_the_last_moment_is_not_wr
 
     monkeypatch.setattr(db, "_backup_place", find_the_place_free_and_then_lose_it)
 
-    with pytest.raises(db.BackupRefused, match=r"no file can be made in .* \(FileExistsError\)"):
+    with pytest.raises(db.BackupRefused, match=r"copy\.sqlite\.partial is in the way of a backup to .*; it was not touched"):
         db.backup(disk / "copy.sqlite", path)
 
     assert names_in(disk) == ["copy.sqlite.partial"]
