@@ -3,13 +3,17 @@
 The file holds bait and must never leave the owner's machine.
 """
 
+import fcntl
+import hashlib
 import os
 import re
+import signal
 import sqlite3
 import stat
 import sys
 import tomllib
 from collections import Counter
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cache
@@ -751,6 +755,21 @@ def _journal(path: Path) -> Path:
     return path.with_name(path.name + "-journal")
 
 
+def _refusal(health: Health) -> DatabaseRefused | None:
+    """The error for a database that was looked at and is damaged or not one of this code, or None."""
+    path = health.path
+    if health.damage:
+        more = f" (and {len(health.damage) - 1} more finding(s))" if len(health.damage) > 1 else ""
+        return DamagedDatabase(
+            f"{path} is damaged, so it is not used: {health.damage[0]}{more}; it was only read and is as it was "
+            "found: nothing was repaired, replaced or removed, and no new database was made in its place; "
+            f"to see every finding: uv run python -m canarychat.db --check {path}"
+        )
+    if health.unsupported:
+        return UnsupportedDatabase(f"{path} is not used: {health.unsupported}; it was only read and is as it was found")
+    return None
+
+
 def _refuse_unusable(path: Path) -> None:
     """Raise DamagedDatabase or UnsupportedDatabase unless the file that is there is a sound database of this code."""
     health = examine(path)
@@ -776,15 +795,9 @@ def _refuse_unusable(path: Path) -> None:
             "journal, so the database holds what it held before that write.",
             file=sys.stderr,
         )
-    if health.damage:
-        more = f" (and {len(health.damage) - 1} more finding(s))" if len(health.damage) > 1 else ""
-        raise DamagedDatabase(
-            f"{path} is damaged, so it is not used: {health.damage[0]}{more}; it was only read and is as it was "
-            "found: nothing was repaired, replaced or removed, and no new database was made in its place; "
-            f"to see every finding: uv run python -m canarychat.db --check {path}"
-        )
-    if health.unsupported:
-        raise UnsupportedDatabase(f"{path} is not used: {health.unsupported}; it was only read and is as it was found")
+    refusal = _refusal(health)
+    if refusal is not None:
+        raise refusal
 
 
 def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
@@ -860,12 +873,340 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     return conn
 
 
+class BackupRefused(RuntimeError):
+    """No backup was made. The database was only read, and no file was written over or left behind."""
+
+
+class BackupIncomplete(BackupRefused):
+    """A backup was begun and not accepted. What was written of it was taken away again; no file carries its name."""
+
+
+BACKUP_FOLDER = "backups"
+# The name a backup has until it is accepted. A file of this name is never a backup.
+PARTIAL = ".partial"
+# How many pages SQLite copies in one step. Between two steps a Ctrl-C is heard.
+_BACKUP_STEP = 256
+
+
+@dataclass(frozen=True)
+class Backup:
+    """A backup that was accepted: complete, checked, and readable by its owner only.
+
+    taken_at: the moment whose records it holds. sha256: of the backup file, to tell later whether it changed.
+    """
+
+    path: Path
+    source: Path
+    version: int
+    records: int
+    taken_at: str
+    size: int
+    sha256: str
+
+
+def backup_dir() -> Path:
+    """Where a backup goes that is given no name. Private, like everything in the data folder."""
+    return data_dir() / BACKUP_FOLDER
+
+
+def _what_is_there(path: Path) -> str:
+    mode = os.lstat(path).st_mode
+    return "a link" if stat.S_ISLNK(mode) else "a folder" if stat.S_ISDIR(mode) else "a file"
+
+
+def _backup_place(target: Path, source: Path) -> Path:
+    """The full path a backup may be written to. Raises BackupRefused for a place that is not safe or not free."""
+    name = target.name
+    if name in ("", "..") or name.endswith(_BESIDE[1:] + (PARTIAL,)):
+        raise BackupRefused(f"{target} is not a name for a backup: SQLite and this code use such names for working files")
+    try:
+        folder = target.parent.resolve(strict=True)
+        status = folder.stat()
+    except OSError:
+        raise BackupRefused(
+            f"the folder {target.parent} is not there or cannot be reached; no folder is made for a backup that is given a name"
+        ) from None
+    if not stat.S_ISDIR(status.st_mode):
+        raise BackupRefused(f"{folder} is not a folder")
+    if status.st_uid != os.geteuid():
+        raise BackupRefused(f"the folder {folder} belongs to another user of this computer, and the backup holds the bait")
+    if stat.S_IMODE(status.st_mode) & 0o022:
+        raise BackupRefused(
+            f"other users of this computer can write to the folder {folder} "
+            f"(its permissions are {stat.S_IMODE(status.st_mode):03o}), so they could put another file in the place of the backup"
+        )
+    place = folder / name
+    original = source.resolve()
+    if place == original:
+        raise BackupRefused(f"{place} is the database itself")
+    if place in [original.with_name(original.name + ending) for ending in _BESIDE[1:]]:
+        raise BackupRefused(f"{place} is the name of a working file that SQLite keeps beside the database")
+    try:
+        project = project_dir()
+    except ProjectNotFound:
+        project = None
+    private = () if project is None else (project / DATA_FOLDER, (project / DATA_FOLDER).resolve())
+    if project is not None and place.is_relative_to(project) and not any(place.is_relative_to(folder) for folder in private):
+        # Only the data folder is kept out of the repository for certain, whatever the file is called.
+        raise BackupRefused(
+            f"{place} is in the project folder and outside its {DATA_FOLDER} folder, where a file can end up in the "
+            f"repository; inside the project a backup goes under {project / DATA_FOLDER}"
+        )
+    if os.path.lexists(place):
+        raise BackupRefused(f"{place} is already there ({_what_is_there(place)}), and nothing is written over")
+    partial = place.with_name(name + PARTIAL)
+    for file in (partial, *(base.with_name(base.name + ending) for base in (place, partial) for ending in _BESIDE[1:])):
+        if os.path.lexists(file):
+            reason = "it is left from a backup that was cut off and is not a backup" if file == partial else "it is a working file of SQLite"
+            raise BackupRefused(f"{file} is in the way of a backup to {place}: {reason}; it was not touched")
+    return place
+
+
+def _contents(conn: sqlite3.Connection) -> tuple[str, int]:
+    """A hash over the schema version, every table, index and trigger and every record, and the number of records."""
+    digest = hashlib.sha256()
+    records = 0
+    things = conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+    digest.update(repr((conn.execute("PRAGMA user_version").fetchone()[0], [tuple(thing) for thing in things])).encode())
+    for kind, name, _, _ in things:
+        if kind != "table":
+            continue
+        quoted = name.replace('"', '""')
+        digest.update(repr(name).encode())
+        for row in conn.execute(f'SELECT * FROM "{quoted}" ORDER BY rowid'):
+            digest.update(repr(tuple(row)).encode())
+            records += 1
+    return digest.hexdigest(), records
+
+
+def _copy_pages(source: sqlite3.Connection, copy: sqlite3.Connection, progress) -> None:
+    """SQLite's own backup: every page of one database into another, a few at a time."""
+    source.backup(copy, pages=_BACKUP_STEP, progress=progress)
+
+
+def _copy(source: Path, partial: Path, progress, timeout: float) -> tuple[str, int, tuple[str, int]]:
+    """Copy the database into the file, from one moment of it. Gives that moment, the schema version and the contents."""
+    taken = sqlite3.connect(f"{source.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout)
+    try:
+        # From the first read to the end, no other program can change the database: the copy and the hash of
+        # the records it is compared with are of the same moment.
+        taken.execute("BEGIN")
+        version = taken.execute("PRAGMA user_version").fetchone()[0]
+        taken.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        taken_at = utc_now()
+        copy = sqlite3.connect(partial)
+        try:
+            _copy_pages(taken, copy, progress)
+        finally:
+            copy.close()
+        return taken_at, version, _contents(taken)
+    finally:
+        taken.rollback()
+        taken.close()
+
+
+def _flush(handle: int) -> None:
+    """Have the disk hold what was written, as far as the system can promise that."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        with suppress(OSError):
+            fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
+            return
+    os.fsync(handle)
+
+
+def _discard(partial: Path, made: os.stat_result) -> None:
+    """Take away what this call wrote of a backup that is not accepted: the file it made, and SQLite's working file for it."""
+    with suppress(OSError):
+        status = os.lstat(partial)
+        if (status.st_dev, status.st_ino) == (made.st_dev, made.st_ino):
+            os.unlink(partial)
+    with suppress(OSError):
+        os.unlink(_journal(partial))
+
+
+def _in_use(failure: BaseException) -> bool:
+    return (getattr(failure, "sqlite_errorname", None) or "").startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
+
+
+def backup(
+    target: str | os.PathLike | None = None,
+    source: str | os.PathLike | None = None,
+    progress=None,
+    timeout: float = 5.0,
+) -> Backup:
+    """Write a backup of the database to a new file, and accept it only once it is complete and checked.
+
+    Without a source it is the database of the project; without a target the backup goes to the private
+    folder data/backups, under a name with the time in it. progress(status, remaining, total) is called
+    after every step of the copy, as sqlite3.Connection.backup calls it.
+
+    The database is only read: it is opened read-only and never written, repaired, brought up to date,
+    moved or removed, and its permissions stay as they are. It is looked at first (examine), and only a
+    sound database of this code is backed up; DamagedDatabase, UnsupportedDatabase and UnsafeDatabase are
+    raised for the others, FileNotFoundError where there is none, and BackupRefused for one that was left in
+    the middle of a write, because reading alone cannot undo that write.
+
+    The copy is made by SQLite's backup API, from one moment of the database, into a file that this call
+    creates under the name of the backup with ".partial" added, readable by its owner only. It gets the name
+    of the backup only when all of this holds: SQLite's integrity check and the check of every link between
+    records pass on the copy, it has the tables and rules of its schema version, and a hash over every record
+    in it is the same as over the records of the database at that moment. An accepted backup can only be read
+    (permissions 400). Until then no file carries the name of the backup, so a backup that was interrupted,
+    or that failed its check, is never taken for one. What was written of it is taken away again, unless
+    the program was killed outright: then the ".partial" file stays, and it is in the way of the same name.
+
+    BackupRefused is raised, and nothing is written, for a target that is already there (a file, a folder
+    or a link: nothing is ever written over), for the database itself or a working file of it, for a folder
+    that is not there, that belongs to another user or that others can write to, and for a place in the
+    project folder outside its data folder. BackupIncomplete is raised for a backup that was begun and not
+    accepted.
+
+    Not to be called while this program has the same database open itself: on macOS and Linux, a second
+    look at a file takes away the locks of the first when it ends.
+    """
+    source = default_path() if source is None else Path(source)
+    try:
+        health = examine(source, timeout)
+    except sqlite3.Error as failure:
+        if _in_use(failure):
+            raise BackupRefused(f"{source} is in use by another program at this moment; try again when it is done") from None
+        raise
+    if health.unfinished_write:
+        raise BackupRefused(
+            f"{source} was left in the middle of a write that was cut off; it cannot be read, and so cannot be backed "
+            f"up, before SQLite has undone that write, which the next command that uses the database lets it do; "
+            f"it and {_journal(source)} are as they were found"
+        )
+    refusal = _refusal(health)
+    if refusal is not None:
+        raise refusal
+    if target is None:
+        for folder in (data_dir(), backup_dir()):
+            folder.mkdir(mode=0o700, exist_ok=True)
+        target = backup_dir() / f"{PROJECT_NAME}-{re.sub('[-:]', '', utc_now())}.sqlite"
+    place = _backup_place(Path(target), source)
+    partial = place.with_name(place.name + PARTIAL)
+    try:
+        handle = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as failure:
+        raise BackupRefused(f"no file can be made in {place.parent} ({type(failure).__name__})") from None
+    made = os.fstat(handle)
+    try:
+        if made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) & 0o077:
+            raise BackupRefused(f"a file made in {place.parent} is not this user's alone: that place does not keep permissions")
+        taken_at, version, contents = _copy(source, partial, progress, timeout)
+        if os.path.lexists(_journal(partial)):
+            raise BackupIncomplete(f"the copy for {place} was not written to its end")
+        _flush(handle)
+        copied = examine(partial)
+        if not copied.sound or copied.version != version:
+            finding = (*copied.damage, copied.unsupported, "its schema version is not that of the database")[0]
+            raise BackupIncomplete(f"the copy for {place} did not pass its check ({finding}), so it is not kept as a backup")
+        check = sqlite3.connect(f"{partial.as_uri()}?mode=ro", uri=True)
+        try:
+            same = _contents(check) == contents
+        finally:
+            check.close()
+        if not same:
+            raise BackupIncomplete(f"the copy for {place} does not hold the records of the database, so it is not kept as a backup")
+        os.fchmod(handle, 0o400)
+        status = os.lstat(partial)
+        if (status.st_dev, status.st_ino) != (made.st_dev, made.st_ino):
+            raise BackupIncomplete(f"{partial} is not the file this backup wrote any more")
+        try:
+            # Gives the copy its name only if nothing has that name: a file that appeared meanwhile is not written over.
+            os.link(partial, place)
+        except FileExistsError:
+            raise BackupRefused(f"{place} appeared while the backup was written, and nothing is written over") from None
+        except OSError as failure:
+            raise BackupIncomplete(
+                f"the finished copy could not be given the name {place} ({type(failure).__name__}): a place for a "
+                "backup must be able to give a file a second name, which is how nothing is written over"
+            ) from None
+    except BaseException as failure:
+        _discard(partial, made)
+        if isinstance(failure, (sqlite3.Error, OSError)):
+            if _in_use(failure):
+                raise BackupRefused(f"{source} is in use by another program at this moment; try again when it is done") from None
+            words = _plain(failure) if isinstance(failure, sqlite3.Error) else type(failure).__name__
+            raise BackupIncomplete(f"the backup to {place} could not be written to its end ({words})") from failure
+        raise
+    finally:
+        os.close(handle)
+    with suppress(OSError):
+        os.unlink(partial)
+    with suppress(OSError):
+        folder = os.open(place.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+    kept = hashlib.sha256()
+    with open(place, "rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            kept.update(block)
+    return Backup(place, source, version, contents[1], taken_at, place.stat().st_size, kept.hexdigest())
+
+
+@contextmanager
+def _signals_stop_like_ctrl_c():
+    """While a backup is written, kill and a closed terminal stop it the way Ctrl-C does, so nothing of it is left."""
+
+    def stop(number, frame):
+        raise KeyboardInterrupt
+
+    before = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        # ValueError: this is not the main thread, where signals cannot be set and do not arrive either.
+        with suppress(ValueError, OSError, AttributeError):
+            number = getattr(signal, name)
+            if signal.getsignal(number) is not signal.SIG_IGN:
+                before[number] = signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            with suppress(ValueError, OSError):
+                signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+def _backup_command(target: Path | None) -> int:
+    """Write a backup of the database of the project and say what was made. Gives 0 only for an accepted backup."""
+    try:
+        with _signals_stop_like_ctrl_c():
+            made = backup(target)
+    except FileNotFoundError:
+        print(f"There is no database at {default_path()}, so there is nothing to back up. Nothing was made.")
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped by hand. No backup was made: what was written of it was taken away again, and the database was only read.")
+        return 130
+    print(f"Backup written: {made.path}")
+    print(
+        f"It holds the {made.records} record(s) of {made.source} (schema version {made.version}) as they were at "
+        f"{made.taken_at}. It was accepted after SQLite's integrity check, the check of every link between records "
+        "and a comparison of every record with the database. It is readable by you only and cannot be written to."
+    )
+    print(f"SHA-256 of the backup file: {made.sha256}")
+    print("The database itself was only read.")
+    for left in sorted(made.path.parent.glob(f"*{PARTIAL}")):
+        print(f"Note: {left} is left from a backup that was cut off. It is not a backup, and it can hold bait.")
+    return 0
+
+
 def _check_command(path: Path) -> int:
     """Print what examine() finds. Gives 0 for a sound database and 1 for anything else. Only reads."""
     try:
         health = examine(path)
     except FileNotFoundError:
         print(f"There is no database at {path}. None was made.")
+        return 1
+    if path.name.endswith(PARTIAL) and not (health.damage or health.unsupported or health.unfinished_write):
+        print(
+            f"NOT A BACKUP: {path} is what a backup that was cut off left behind. It was never checked against "
+            "the database it was copied from, so it may lack records, whatever a look at it alone finds."
+        )
+        print("The file was only read and is as it was found.")
         return 1
     if health.sound:
         update = ""
@@ -900,22 +1241,28 @@ def _check_command(path: Path) -> int:
     return 1
 
 
+_NOT_DONE = {None: "Not opened", "--check": "Not checked", "--backup": "No backup was made"}
+
+
 def main(arguments: list[str]) -> int:
-    check = arguments[:1] == ["--check"]
-    names = arguments[1:] if check else arguments
+    mode = arguments[0] if arguments[:1] in (["--check"], ["--backup"]) else None
+    names = arguments[1:] if mode else arguments
     if len(names) > 1 or any(name.startswith("--") for name in names):
         print(
             "Usage: python -m canarychat.db [FILE]           (make the database, or bring an older one up to date)\n"
-            "       python -m canarychat.db --check [FILE]   (say whether it is sound; reads only, makes nothing)"
+            "       python -m canarychat.db --check [FILE]   (say whether it is sound; reads only, makes nothing)\n"
+            "       python -m canarychat.db --backup [FILE]  (write a checked backup of the database to a new file)"
         )
         return 2
     try:
+        if mode == "--backup":
+            return _backup_command(Path(names[0]) if names else None)
         target = Path(names[0]) if names else default_path()
-        if check:
+        if mode == "--check":
             return _check_command(target)
         connect(target).close()
-    except (DatabaseRefused, ProjectNotFound) as refused:
-        sys.exit(f"{'Not checked' if check else 'Not opened'}: {refused}.")
+    except (DatabaseRefused, BackupRefused, ProjectNotFound) as refused:
+        sys.exit(f"{_NOT_DONE[mode]}: {refused}.")
     print(f"Database ready at {target} (schema version {SCHEMA_VERSION}, {len(TABLES)} tables)")
     return 0
 

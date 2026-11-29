@@ -217,7 +217,7 @@ Tests cover: a sound database, read and opened with nothing changed; twelve kind
 
 Pending:
 
-- Nothing is repaired, backed up, exported or restored. This stage stops at the refusal. What the owner does with a damaged database is not built: no backup before use, no export of the records that can still be read, no restore.
+- Done since for the backup of a sound database, see stage 2 below. Still nothing is repaired, exported or restored. What the owner does with a damaged database is not built: no export of the records that can still be read, no restore.
 - Values outside the lists of DATA-MODEL.md section 2, and times in another format, are not found. The database refuses them when they are written, but SQLite leaves these rules out of its integrity check for a file that is opened read-only, and a value that another tool put in is not looked for.
 - The rules are compared by name only. A trigger that was changed and kept its name is not noticed. The daily hash of the records (DATA-MODEL.md rule 9), which would show a changed record, is still not built.
 - Damage that leaves the structure whole is not found, such as a changed letter inside a stored text. SQLite keeps no checksum of its pages.
@@ -228,6 +228,41 @@ Pending:
 - A write that was cut off is undone by SQLite before the database can be checked at all. That is SQLite's own way of keeping a write whole, and no command asks first or keeps a copy. Whether a command should stop there and wait for the owner is not decided.
 - The look and the use are two steps: a file that is damaged in the moment between them is used.
 - The damage in the tests is made by the tests. No database damaged by a real disk or a real crash of the computer was looked at. Tried with SQLite 3.53 on macOS only.
+
+Database backup, stage 2: a checked backup, done on 2026-11-29. A command writes a backup of the database to a new file and accepts it only once it is complete and checked. It restores nothing. Tried with databases in test folders and dummy records only; no real database was backed up.
+
+Done:
+
+- A new command, `uv run python -m canarychat.db --backup`, writes a backup of the database of the project to `data/backups/`, under a name with the time in it. With a file name it writes to that file.
+- The database is only read. It is opened read-only and is never written, repaired, brought up to date, moved or removed, and its permissions stay as they are. The tests compare its content, its permissions, the time of its last change and everything else in its folder, before and after.
+- Only a sound database is backed up. It is looked at first, as in stage 1. A damaged database, one of a version this code does not know, one that is not a database of this code and one that others can read are refused, and nothing is written anywhere. A database that was left in the middle of a write is refused too, and the backup command does not let SQLite undo that write.
+- The copy is made by SQLite's own backup API, from one moment of the database. No other program can change the database while the copy is made, and what another program has not finished writing is not in the copy.
+- The copy is written to a file whose name ends in `.partial`. It gets the name of the backup only when all of this holds: SQLite's integrity check passes on the copy; every link between its records leads to a record; its tables and rules are the ones of its schema version; and a hash over every record in it is the same as the hash over the records of the database at that moment. So a copy that is damaged, that lacks records or that has one changed record is not accepted.
+- Nothing is written over. Refused are: a file, a folder or a link that already has the name of the backup; the database itself, however its path is spelled; a working file of SQLite under that name; and a file that appears under the name while the backup is written. The finished copy is given its name in a way that fails when the name is taken.
+- A backup that is interrupted leaves no backup. After Ctrl-C, `kill`, a closed terminal or a failure while it is written, what was written is taken away again and no file carries the name of the backup. A program that is killed outright can take nothing away: its `.partial` file stays. That file never has the name of a backup, it is in the way of a later backup to the same name and is not written over, the backup command names it, and the check command does not call it sound.
+- A place that is not safe is refused: a folder that is not there (none is made for a backup that is given a name); a folder of another user; a folder that others can write to; a place in the project folder outside `data`, where a file can end up in the repository; a name that working files have; and a disk that does not keep permissions or cannot give a finished file its name without writing over another.
+- A backup is private. Its file is readable by its owner only before the first record is written to it, an accepted backup can only be read (permissions 400), and the folder `data/backups` is its owner's alone.
+- A database of an older version is backed up as it is. Neither it nor the backup is brought up to date.
+- The command says where the backup is, how many records it holds, from which moment, and the SHA-256 of the file. It prints no record.
+
+Tests cover: a backup with every record, as a sound and private database, to the backup folder, to a named file and from a folder that cannot be written to; the database opened read-only; three sets of permissions of the database; databases of versions 1, 2 and 3; a second backup with later records, and a backup of a backup; a database that another program is in the middle of writing to, that another program tries to write to while the copy is made, and that another program holds; each of the twelve kinds of damage and nineteen kinds of unknown database of stage 1, refused with nothing written; a database left in the middle of a write; a copy that is damaged, that holds the records of another database, that has one record changed and that was never written; a backup stopped by hand and failing at three moments of the copy; a program killed outright in the middle of the copy, and what it leaves; the command stopped by real signals (Ctrl-C, `kill`, a closed terminal); eight things already under the name of the backup, the database itself spelled three ways, five working files in the way, a file that appears while the backup is written, and two backups in the same millisecond; a missing folder, six sets of permissions that let others write, a folder of another user, a folder that cannot be written to, a file in the place of the folder, four places in the project outside `data`, links to folders, names of working files, a disk without permissions and one without second names; and the command for each of these outcomes.
+
+Remaining limitations:
+
+- Nothing is restored. No command puts a backup in the place of a database, and none says which backup to take. This stage only makes sure that a checked backup can exist.
+- No backup is made unasked: not before an older database is brought up to date, not before bait is sent, not on a schedule. There is one only when the owner runs the command.
+- A damaged database cannot be backed up at all, also not as a plain copy to work on, and neither can one that was left in the middle of a write. The owner copies such files by hand, the journal with the database.
+- A backup holds the bait in plain text, like the database (PRD.md, decision 8). On another disk only its permissions protect it.
+- The SHA-256 of a backup is printed and not stored. A backup file that changes later is noticed only as far as the look of stage 1 goes, which sees the structure and the links, not a changed letter.
+- Only the database is backed up: not the file with the Canarytokens links, the saved traffic, the alert emails, the ownership list or the reports. The runs in a backup name traffic files that the backup does not hold.
+- Backups are not listed, counted or removed, and a `.partial` file that a killed backup left stays until the owner removes it. It can hold bait.
+- While the copy is made, no other command can write to the database. A run that ends in that moment waits for the backup, up to five seconds; after that it fails to store its traffic, which a later command then stores as partial. A database of a few megabytes is copied in well under a second.
+- The database is read three times and the copy twice. That will be slow for a large database.
+- The folder of a backup is checked by its permissions, not by extended access lists, and the folders above it are not checked.
+- Values outside the lists of DATA-MODEL.md section 2 are not looked for in a backup either, for the reason given under stage 1.
+- The disk is asked to hold the backup before it is checked. Whether it does, and whether the backup can still be read a month later, is not known.
+- The backup function must not be called by a program that has the same database open itself: on macOS and Linux a second look at a file drops the locks of the first. The command does not.
+- The interruptions in the tests are made by the tests. No backup was cut off by a real power failure or a full disk. Tried with SQLite 3.53 on macOS only.
 
 ## Release 2: version 0.1 (websites)
 

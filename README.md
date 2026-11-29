@@ -53,7 +53,7 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 | `src/canarychat/adapters/` | The web, Telegram and extension adapters |
 | `src/canarychat/adapters/sites/` | One small file per website |
 | `tests/` | pytest tests |
-| `data/` | The bait database, the file with the Canarytokens links, the saved alert emails, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
+| `data/` | The bait database and its backups, the file with the Canarytokens links, the saved alert emails, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
 
 Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
 
@@ -63,6 +63,7 @@ uv run playwright install chromium
 uv run pytest
 uv run python -m canarychat.db  # creates data/canarychat.sqlite
 uv run python -m canarychat.db --check  # says whether the database is sound; only reads it, and makes or repairs nothing
+uv run python -m canarychat.db --backup  # writes a checked backup of the database to data/backups/; only reads the database, and writes over nothing
 uv run python -m canarychat.owners fetch  # downloads the list that says which company owns which site, to data/owners/
 uv run python -m canarychat.runner  # sends one question with no bait to each website; records the result and the traffic
 uv run python -m canarychat.owners label  # fills in the owners of stored requests that have none
