@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md).
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, and the part of the runner that records a run.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -93,6 +93,8 @@ All adapters offer the same four actions: open, send a message, read the answer,
 | Android (later) | An emulator with the app installed | Proxy plus app instrumentation |
 
 For Telegram, a control bot that we run ourselves receives bait too (W7). If that bait fires, the leak is not in the bot under test.
+
+A run ends in one of three results. "Sent": the message went out and an answer came back. "Blocked": a login or a bot check stopped it; nothing is done to get past it. "Failed": anything else, such as a changed page or no answer.
 
 Traffic capture sees only what leaves the test browser. What a tool's own server sends on to other companies is not visible; only canaries cover that.
 

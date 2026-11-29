@@ -160,7 +160,7 @@ Not listed yet. This is the last release.
 
 ## 6. Order of testing
 
-1. One-day test: sites 1, 2, 4, 6 and 18 in section 2, the first five that work without login.
+1. One-day test: sites 1, 2, 4, 6 and 18 in section 2, the first five that work without login. On 2026-11-29 the web adapter sent one question with no bait to each of the five and read the answer.
 2. Version 0.1: 20 websites chosen from the 27 in section 2 that work without login. Sites with more users come first, once user counts are known.
 3. Version 0.2: the Telegram bots in section 3, then extensions.
 

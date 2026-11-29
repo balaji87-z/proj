@@ -3,7 +3,19 @@
 from abc import ABC, abstractmethod
 
 
+class Blocked(Exception):
+    """The tool stopped the test: login, CAPTCHA, payment or a bot block.
+
+    The text is a short fixed reason. It is saved with the run, so it must never hold message text.
+    """
+
+
 class Adapter(ABC):
+    name: str
+    version: str = "1"
+    # PRD R6. A tool that states a lower limit gets a lower number in its own file.
+    daily_limit: int = 10
+
     @abstractmethod
     def open(self) -> None:
         """Reach the tool and get it ready for one message."""

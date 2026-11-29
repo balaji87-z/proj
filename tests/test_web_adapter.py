@@ -1,0 +1,214 @@
+"""The web adapter against a small chat site served from this machine. No real site is contacted."""
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from canarychat import db
+from canarychat.adapters import Blocked
+from canarychat.adapters.sites import SITES
+from canarychat.adapters.web import NoAnswer, WebAdapter
+from canarychat.runner import run_test
+
+CHAT = """
+<textarea id="box"></textarea> <button id="go">Send</button>
+<div id="visit"></div> <div id="log"></div>
+<script>
+  const mode = location.pathname.slice(1);
+  const earlier = document.cookie.includes("seen=1") || localStorage.getItem("seen");
+  document.getElementById("visit").textContent = earlier ? "seen before" : "first visit";
+  document.cookie = "seen=1; max-age=3600";
+  localStorage.setItem("seen", "1");
+
+  function answer(text) {
+    if (mode === "silent") return;
+    if (mode === "login") { document.body.insertAdjacentHTML("beforeend", '<input type="password">'); return; }
+    const bubble = document.createElement("div");
+    bubble.className = "answer";
+    document.getElementById("log").append(bubble);
+    // The answer arrives in pieces, as it does on a real chat site.
+    ["You said: ", text, " (" + document.getElementById("visit").textContent + ")"].forEach(
+      (piece, index) => setTimeout(() => { bubble.textContent += piece; }, 200 * (index + 1)));
+  }
+  const box = document.getElementById("box");
+  if (mode === "button") {
+    document.getElementById("go").onclick = () => answer(box.value);
+    // A cookie window that covers the page a moment after it loads.
+    setTimeout(() => document.body.insertAdjacentHTML("beforeend",
+      '<div id="cookies" style="position:fixed;inset:0;background:white"><button onclick="this.parentNode.remove()">Accept</button></div>'), 300);
+  } else if (mode === "late") {
+    // Like a page that connects to its server first: a message typed before that is lost.
+    setTimeout(() => {
+      box.onkeydown = (event) => { if (event.key === "Enter") answer(box.value); };
+      document.body.className = "connected";
+    }, 800);
+  } else {
+    box.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); answer(box.value); } };
+  }
+</script>
+"""
+BOT_CHECK = '<title>Just a moment...</title><iframe src="/challenges.cloudflare.com/turnstile" width="300" height="65"></iframe>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = BOT_CHECK if self.path == "/botcheck" else "" if "challenges" in self.path else CHAT
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def site():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def adapter_for(site, page, **fields):
+    class Local(WebAdapter):
+        name = f"local/{page}"
+        url = f"{site}/{page}"
+        input = "#box"
+        answer = ".answer"
+        # Starting the full browser again within 10 seconds of the last start is slow on this machine.
+        channel = None
+
+    for field, value in fields.items():
+        setattr(Local, field, value)
+    return Local(timeout=3, settle=0.7)
+
+
+def test_a_message_is_sent_and_the_whole_answer_is_read(site):
+    adapter = adapter_for(site, "chat", channel=WebAdapter.channel)
+    adapter.open()
+    try:
+        adapter.send("hello there")
+        assert adapter.read() == "You said: hello there (first visit)"
+    finally:
+        adapter.close()
+
+
+def test_every_session_starts_fresh(site):
+    for _ in range(2):
+        adapter = adapter_for(site, "chat")
+        adapter.open()
+        try:
+            # The page stores a cookie and local storage on every visit and reports whether it found them.
+            assert adapter.page.locator("#visit").inner_text() == "first visit"
+        finally:
+            adapter.close()
+
+
+def test_a_send_button_is_used_and_a_cookie_window_is_closed_first(site):
+    adapter = adapter_for(site, "button", send_button="#go", dismiss=("#cookies button",))
+    adapter.open()
+    try:
+        adapter.page.wait_for_function("document.getElementById('cookies')")
+        adapter.send("hello")
+        assert adapter.read().startswith("You said: hello")
+        assert adapter.page.locator("#cookies").count() == 0
+    finally:
+        adapter.close()
+
+
+def test_the_adapter_waits_until_the_page_can_take_a_message(site):
+    adapter = adapter_for(site, "late", ready="body.connected")
+    adapter.open()
+    try:
+        adapter.send("hello")
+        assert adapter.read().startswith("You said: hello")
+    finally:
+        adapter.close()
+
+
+def test_no_answer_is_an_error(site):
+    adapter = adapter_for(site, "silent")
+    adapter.open()
+    try:
+        adapter.send("hello")
+        with pytest.raises(NoAnswer):
+            adapter.read()
+    finally:
+        adapter.close()
+
+
+def test_a_login_window_after_sending_means_blocked(site):
+    adapter = adapter_for(site, "login")
+    adapter.open()
+    try:
+        adapter.send("hello")
+        with pytest.raises(Blocked, match="login"):
+            adapter.read()
+    finally:
+        adapter.close()
+
+
+def test_a_bot_check_instead_of_the_chat_means_blocked(site):
+    adapter = adapter_for(site, "botcheck")
+    adapter.open()
+    try:
+        with pytest.raises(Blocked, match="bot check"):
+            adapter.send("hello")
+    finally:
+        adapter.close()
+
+
+def test_close_is_safe_before_open_and_after_a_failed_open():
+    adapter = adapter_for("http://127.0.0.1:1", "chat")
+    adapter.close()
+    with pytest.raises(Exception):
+        adapter.open()
+    adapter.close()
+    assert adapter.page is None
+
+
+@pytest.mark.parametrize(
+    ("page", "result", "error"),
+    [
+        ("chat", "sent", None),
+        ("silent", "failed", "read: NoAnswer"),
+        ("login", "blocked", "read: login"),
+        ("botcheck", "blocked", "send: bot check"),
+    ],
+)
+def test_the_runner_records_whether_a_browser_test_succeeded(site, tmp_path, page, result, error):
+    conn = db.connect(tmp_path / "test.sqlite")
+    tool = conn.execute(
+        "INSERT INTO tool (name, type, address, tool_group, status, added_at) "
+        "VALUES ('local', 'website', ?, 'target', 'active', '2026-12-01')",
+        (site,),
+    ).lastrowid
+
+    outcome = run_test(conn, tool, adapter_for(site, page), "hello")
+
+    run = conn.execute("SELECT result, error, finished_at FROM run WHERE id = ?", (outcome.run_id,)).fetchone()
+    assert (run["result"], run["error"]) == (result, error)
+    assert run["finished_at"] is not None
+    assert outcome.succeeded == (result == "sent")
+    conn.close()
+
+
+@pytest.mark.parametrize("key", SITES)
+def test_every_listed_site_is_filled_in(key):
+    site_class = SITES[key]
+    assert issubclass(site_class, WebAdapter)
+    assert site_class.url.startswith("https://")
+    assert site_class.name and site_class.input and site_class.answer
+    assert 1 <= site_class.daily_limit <= 10
+
+
+def test_the_five_sites_of_the_one_day_test_are_listed():
+    assert [site_class.name for site_class in SITES.values()] == [
+        "deepai.org/chat",
+        "toolbaz.com/writer/chat-gpt-alternative",
+        "aichatting.net",
+        "chatai.org",
+        "iask.ai",
+    ]

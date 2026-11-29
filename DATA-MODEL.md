@@ -43,7 +43,7 @@ Control bait and self-test bait have no message, because they are sent to nobody
 | started_at, finished_at | Times in UTC |
 | adapter, adapter_version | What sent the message |
 | sender_ip | The address the test came from |
-| result, error | sent, failed or blocked, with the error |
+| result, error | sent (an answer came back), failed or blocked, with the error. The error names the step and the kind of error only, never the message text (rule 4) |
 
 ### bait
 
