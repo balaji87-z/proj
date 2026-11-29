@@ -28,6 +28,8 @@ Every access to bait gets exactly one class.
 | Self-test | Our own daily access to self-test bait | No; it proves the receivers work |
 
 The network an access comes from, and whether it was a normal browser, are recorded as detail. They do not change the class.
+Control alarm and self-test are given the moment the event is recorded, because they follow from the purpose of the bait alone.
+Self-test bait is made fresh each day and opened by us straight away. An access more than 45 minutes after the bait was made is not ours: it gets no class and is left for a person to judge.
 No honest use exists for a password or key that was only ever typed into a chat. That is why credential use is strong evidence at any time.
 
 ## 3. Result levels
@@ -100,4 +102,4 @@ A canary shows that a message leaked. It does not show where. A message can pass
 
 - A finding is withdrawn at once if a check in section 4 is later found to have failed. The withdrawal stays visible.
 - A fixed problem is marked "fixed" with the date; the history stays.
-- The numbers in this file (10 minutes, 24 hours, two baits, 30 days, 7 days) are starting values. They are reviewed after the first 30 days of data.
+- The numbers in this file (10 minutes, 45 minutes, 24 hours, two baits, 30 days, 7 days) are starting values. They are reviewed after the first 30 days of data.

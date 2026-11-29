@@ -43,8 +43,8 @@ Last updated 2026-11-29. This is about threats to the project itself: what could
 ## 4. Checks that run all the time
 
 1. Control bait: created daily, sent to nobody. Any event on it stops all publishing. The cause must be found, and results that rest on bait made before the alarm are no longer trusted (PRD B4).
-2. Own control bot on Telegram: receives bait like any other bot.
-3. Receiver self-test: once a day we open self-test bait ourselves, and the alarm must appear in the database. Control bait is never used for this.
+2. Own control bot on Telegram: receives bait like any other bot. Any event on that bait fails the control check too, except a fetch by Telegram itself.
+3. Receiver self-test: once a day we open self-test bait ourselves, and the alarm must appear in the database. Control bait is never used for this. Every value of the bait must show an alarm within 45 minutes of the bait being made (AWS key alerts can take 30). After that the self-test has failed, and real alarms may be getting lost as well.
 4. Adapter health: a run that fails three days in a row is flagged.
 
 ## 5. Open points

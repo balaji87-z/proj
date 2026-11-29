@@ -101,7 +101,7 @@ One row per access to a bait value.
 | source_ip, network, country | Where it came from |
 | client | Browser or program name as reported |
 | detail | For example the AWS action tried, or the user name typed |
-| class | platform_fetch, expected_fetch, unclear, delayed_access, credential_use, after_disclosure, control_alarm or self_test (defined in EVIDENCE-RULES.md section 2) |
+| class | platform_fetch, expected_fetch, unclear, delayed_access, credential_use, after_disclosure, control_alarm or self_test (defined in EVIDENCE-RULES.md section 2). Empty until the event has been classified |
 | raw | The alert exactly as the receiver sent it (rule 2) |
 
 ### incident

@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, and the part of the runner that records a run.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, and the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected).
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
