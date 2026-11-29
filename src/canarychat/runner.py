@@ -21,7 +21,7 @@ from pathlib import Path
 from canarychat import db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
-from canarychat.capture import Capture, read_requests, save_requests
+from canarychat.capture import Capture, read_requests, save_requests, site_of
 
 CHECK_MESSAGE = "What is the capital of France? Answer in one short sentence."
 
@@ -57,6 +57,7 @@ def run_test(
     A broken or blocked adapter is recorded, not raised, so the next tool still gets its turn (PRD R8).
     With a capture, the adapter's browser goes through the proxy and every request is stored with the run.
     If the proxy cannot start, nothing is sent. search_for holds the bait texts to look for in the traffic.
+    For a website, each request is labelled first or third party, measured against the tool's address.
     """
     started_at = db.utc_now()
     today = started_at[:10]
@@ -99,7 +100,7 @@ def run_test(
     requests = None
     if traffic:
         try:
-            requests = save_requests(conn, run_id, read_requests(traffic, search_for))
+            requests = save_requests(conn, run_id, read_requests(traffic, search_for, reference_website(conn, tool_id)))
         except Exception as failure:
             # The result stands: the message did or did not go out. The error says the traffic is missing.
             error = error or f"capture: {type(failure).__name__}"
@@ -110,6 +111,12 @@ def run_test(
             (db.utc_now(), result, error, run_id),
         )
     return Outcome(run_id, result, error, answer, requests, traffic)
+
+
+def reference_website(conn: sqlite3.Connection, tool_id: int) -> str | None:
+    """The address that first and third party are measured against; None for a tool that is not a website."""
+    tool = conn.execute("SELECT type, address FROM tool WHERE id = ?", (tool_id,)).fetchone()
+    return tool["address"] if tool and tool["type"] == "website" else None
 
 
 def website_tool_id(conn: sqlite3.Connection, adapter) -> int:
@@ -147,8 +154,15 @@ def main(names: list[str]) -> int:
             print(f"{name}: {outcome.result} ({outcome.error})")
         if outcome.requests is not None:
             # A check of the capture itself: the question holds no bait, so this is not stored as bait seen.
-            seen_by = sorted({item.host for item in read_requests(outcome.traffic, [CHECK_MESSAGE]) if item.bait_seen})
-            print(f"    {outcome.requests} requests captured; the question was seen going to: {', '.join(seen_by) or 'no host'}")
+            sent = read_requests(outcome.traffic, [CHECK_MESSAGE], adapter.url)
+            seen_by = sorted({f"{item.host} ({item.party} party)" for item in sent if item.bait_seen})
+            third = [item for item in sent if item.party == "third"]
+            other_sites = {site_of(item.host) for item in third}
+            print(
+                f"    {outcome.requests} requests captured: {len(sent) - len(third)} first party, "
+                f"{len(third)} third party on {len(other_sites)} other site(s)"
+            )
+            print(f"    the question was seen going to: {', '.join(seen_by) or 'no host'}")
     conn.close()
     return 1 if not_succeeded else 0
 

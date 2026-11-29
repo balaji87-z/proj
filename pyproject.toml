@@ -8,6 +8,7 @@ authors = [{ name = "Kavin Harish" }]
 dependencies = [
     "mitmproxy>=12.3.1",
     "playwright>=1.65.2",
+    "tldextract>=5.4.0",
 ]
 
 [project.optional-dependencies]

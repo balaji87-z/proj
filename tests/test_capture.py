@@ -8,6 +8,8 @@ import json
 import socket
 import ssl
 import stat
+import subprocess
+import sys
 import threading
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -24,8 +26,8 @@ from cryptography.x509.oid import NameOID
 from canarychat import db
 from canarychat.adapters import Adapter
 from canarychat.adapters.web import WebAdapter
-from canarychat.capture import Capture, CaptureError, read_requests, save_requests
-from canarychat.runner import run_test
+from canarychat.capture import Capture, CaptureError, party_of, read_requests, save_requests, site_of
+from canarychat.runner import run_test, reference_website
 
 LINK = "https://a1.local-test.invalid/notes"
 QUOTED = 'user "deploy"'
@@ -166,12 +168,12 @@ def conn(tmp_path):
     connection.close()
 
 
-def add_tool(conn, address):
+def add_tool(conn, address, type="website"):
     with conn:
         return conn.execute(
             "INSERT INTO tool (name, type, address, tool_group, status, added_at) "
-            "VALUES ('local', 'website', ?, 'target', 'active', '2026-12-01')",
-            (address,),
+            "VALUES ('local', ?, ?, 'target', 'active', '2026-12-01')",
+            (type, address),
         ).lastrowid
 
 
@@ -304,6 +306,10 @@ def test_a_browser_run_stores_every_request_with_the_run(conn, capture, site):
     stored = flows(conn, outcome.run_id)
     assert outcome.requests == conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] >= 5
     seen = {path: (row["method"], row["host"], row["bait_seen"], row["bait_encoding"]) for path, row in stored.items()}
+    # The tested website is 127.0.0.1, so the tracker on localhost is the only other site.
+    assert {path: row["party"] for path, row in stored.items() if row["host"] == "localhost"} == {"/track": "third"}
+    assert {row["party"] for row in stored.values() if row["host"] == "127.0.0.1"} == {"first"}
+    assert conn.execute("SELECT count(*) FROM capture_flow WHERE party IS NULL OR host_owner IS NOT NULL").fetchone()[0] == 0
     assert seen["/page"] == ("GET", "127.0.0.1", 0, None)
     assert seen["/api/chat"] == ("POST", "127.0.0.1", 1, "plain")
     assert seen["/track"] == ("GET", "localhost", 1, "url")
@@ -336,6 +342,8 @@ def test_https_traffic_is_read_in_the_clear(conn, tmp_path, confdir, secure_site
     stored = flows(conn, outcome.run_id)
     assert (stored["/api/chat"]["host"], stored["/api/chat"]["bait_seen"]) == ("localhost", 1)
     assert (stored["/track"]["host"], stored["/track"]["bait_encoding"]) == ("127.0.0.1", "url")
+    # Here the tested website is localhost, so the labels are the other way round.
+    assert (stored["/api/chat"]["party"], stored["/ws"]["party"], stored["/track"]["party"]) == ("first", "first", "third")
     assert stored["/ws"]["bait_seen"] == 1
 
 
@@ -411,3 +419,137 @@ def test_requests_are_stored_as_records_of_their_run(conn, capture, site):
     row = dict(conn.execute("SELECT * FROM capture_flow").fetchone())
     assert (row["run_id"], row["method"], row["host"], row["path"]) == (run, "GET", "127.0.0.1", "/hello")
     assert (row["host_owner"], row["party"], row["bait_seen"], row["raw_ref"]) == (None, None, 0, requests[0].raw_ref)
+
+
+SITE = "https://www.chat.example.com/talk?new=1"
+
+
+@pytest.mark.parametrize("host", [
+    "www.chat.example.com",  # the website itself
+    "example.com",  # the name that was registered
+    "api.example.com",  # another name under it
+    "cdn.eu.static.example.com",
+    "API.Example.COM.",  # capital letters and the closing dot change nothing
+])
+def test_a_host_on_the_reference_websites_own_site_is_first_party(host):
+    assert party_of(host, SITE) == "first"
+
+
+@pytest.mark.parametrize("host", [
+    "tracker.invalid",  # an unrelated site
+    "example.org",  # the same word under another ending
+    "example.com.tracker.invalid",  # the website's name used as the start of another site's name
+    "notexample.com",  # a name that only ends in the same letters
+    "example-com.invalid",
+    "com",
+    "203.0.113.7",  # an address with no name
+])
+def test_a_host_on_another_site_is_third_party(host):
+    assert party_of(host, SITE) == "third"
+
+
+@pytest.mark.parametrize("host, website, party", [
+    # An ending of two labels: the registered name is the label before it.
+    ("api.shop.co.uk", "https://www.shop.co.uk/", "first"),
+    ("other.co.uk", "https://www.shop.co.uk/", "third"),
+    ("co.uk", "https://www.shop.co.uk/", "third"),
+    # A host that gives names to anyone: each customer is a site of its own.
+    ("chat-a.github.io", "https://chat-a.github.io/", "first"),
+    ("files.chat-a.github.io", "https://chat-a.github.io/", "first"),
+    ("tracker-b.github.io", "https://chat-a.github.io/", "third"),
+    ("github.io", "https://chat-a.github.io/", "third"),
+    # An ending that is on no list counts as one label.
+    ("api.chat.internal", "http://www.chat.internal/", "first"),
+    ("api.other.internal", "http://www.chat.internal/", "third"),
+    # IP addresses are compared whole; the port plays no part.
+    ("127.0.0.1", "http://127.0.0.1:8000/page", "first"),
+    ("127.0.0.2", "http://127.0.0.1:8000/page", "third"),
+    ("20.0.0.1", "http://10.0.0.1/", "third"),
+    ("localhost", "http://127.0.0.1:8000/page", "third"),
+    ("localhost", "http://localhost:8000/page", "first"),
+    ("::1", "http://[::1]:8000/page", "first"),
+    ("[::1]", "http://[::1]:8000/page", "first"),
+    ("::2", "http://[::1]:8000/page", "third"),
+    # A name with letters outside ASCII is the same site in both of its spellings.
+    ("xn--bcher-kva.example", "https://www.bücher.example/", "first"),
+    ("api.bücher.example", "https://xn--bcher-kva.example/", "first"),
+    ("bucher.example", "https://www.bücher.example/", "third"),
+    # The website may be written without https:// in front.
+    ("api.example.com", "www.example.com/chat", "first"),
+    ("api.example.com", "example.com:8443", "first"),
+    ("tracker.invalid", "www.example.com/chat", "third"),
+])
+def test_the_site_is_the_registered_name_not_the_last_two_labels(host, website, party):
+    assert party_of(host, website) == party
+
+
+@pytest.mark.parametrize("host, website", [("api.example.com", ""), ("api.example.com", "https://"), ("", SITE)])
+def test_without_a_host_on_both_sides_there_is_no_label(host, website):
+    assert party_of(host, website) is None
+
+
+def test_the_site_of_an_address():
+    assert site_of(SITE) == site_of("api.example.com") == site_of("EXAMPLE.com:443") == "example.com"
+    assert site_of("https://user@shop.co.uk:8443/a/b") == "shop.co.uk"
+    assert site_of("http://[2001:db8::1]:8000/") == site_of("2001:db8::1") == "2001:db8::1"
+    assert site_of("") is None
+
+
+def test_labelling_uses_no_network_and_writes_nothing_to_the_home_folder(tmp_path):
+    """The list of public suffixes is the one inside the package: nothing is fetched and nothing is cached."""
+    script = (
+        "import socket\n"
+        "def refuse(*args, **kwargs): raise AssertionError('network used')\n"
+        "socket.socket.connect = socket.create_connection = socket.getaddrinfo = refuse\n"
+        "from canarychat.capture import party_of\n"
+        "print(party_of('files.chat-a.github.io', 'https://chat-a.github.io/'), party_of('b.github.io', 'https://chat-a.github.io/'))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, cwd=tmp_path,
+        env={"HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path / "cache"), "PATH": ""},
+    )
+
+    assert (done.returncode, done.stdout.split()) == (0, ["first", "third"]), done.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_requests_read_with_the_reference_website_carry_their_label(conn, capture, site):
+    tool = add_tool(conn, f"{site}/page")
+    with conn:
+        run = conn.execute(
+            "INSERT INTO run (tool_id, started_at, adapter, adapter_version) VALUES (?, ?, 'local', '1')",
+            (tool, db.utc_now()),
+        ).lastrowid
+    proxy = capture.start("run-1")
+    through(proxy, f"{site}/hello")
+    through(proxy, f"{site.replace('127.0.0.1', 'localhost')}/track")
+    path = capture.stop()
+
+    labelled = read_requests(path, website=reference_website(conn, tool))
+
+    assert [(item.host, item.party) for item in labelled] == [("127.0.0.1", "first"), ("localhost", "third")]
+    assert [item.party for item in read_requests(path)] == [None, None]
+    assert save_requests(conn, run, labelled) == 2
+    stored = conn.execute("SELECT host, party, host_owner FROM capture_flow ORDER BY id").fetchall()
+    assert [tuple(row) for row in stored] == [("127.0.0.1", "first", None), ("localhost", "third", None)]
+
+
+class BrowsingAdapter(FakeAdapter):
+    """Stands in for a tool that is not a website but still makes requests through the proxy."""
+
+    def __init__(self, address):
+        super().__init__()
+        self.address = address
+
+    def send(self, message):
+        through(self.proxy, f"{self.address}/hello")
+
+
+def test_a_tool_that_is_not_a_website_gets_no_labels(conn, capture, site):
+    tool = add_tool(conn, "an-extension-id", type="extension")
+
+    outcome = run_test(conn, tool, BrowsingAdapter(site), MESSAGE, capture=capture)
+
+    assert (outcome.result, outcome.error, outcome.requests) == ("sent", None, 1)
+    assert reference_website(conn, tool) is None
+    assert [tuple(row) for row in conn.execute("SELECT host, party FROM capture_flow")] == [("127.0.0.1", None)]

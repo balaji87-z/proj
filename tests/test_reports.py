@@ -172,13 +172,17 @@ def test_traffic_to_the_tools_own_server_or_to_an_unknown_owner_is_not_verified(
     for index in range(2):
         run = full_test(conn, tool, f"a{index}", days=index)
         add_flow(conn, run, "mystery.invalid", party=None, owner=None)
+        add_flow(conn, run, "other-site.invalid", party="third", owner=None)
         add_flow(conn, run, "quiet.ads.invalid", bait_seen=0)
 
     report = build_report(conn, now=at(5, days=1))
 
     assert count(report, "Verified evidence") == 0
-    assert "mystery.invalid in 2 run(s)" in section(report, 4)
-    assert "the owner of this host is not known" in section(report, 4)
+    assert "mystery.invalid in 2 run(s) |" in section(report, 4)
+    assert "this host has no first or third party label; the owner of this host is not known" in section(report, 4)
+    # The automatic third party label means another site, which is not yet another company.
+    assert "other-site.invalid in 2 run(s) |" in section(report, 4)
+    assert section(report, 4).count("the owner of this host is not known") == 2
     assert "own-server" not in report and "quiet.ads" not in report
 
 

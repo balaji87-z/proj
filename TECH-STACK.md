@@ -1,6 +1,6 @@
 # Tech stack
 
-Last updated 2026-11-29. In use so far: Python 3.12, uv, Playwright with Chromium, mitmproxy, SQLite and pytest. Telethon is declared in `pyproject.toml` but not used yet. The rest are proposals.
+Last updated 2026-11-29. In use so far: Python 3.12, uv, Playwright with Chromium, mitmproxy, tldextract, SQLite and pytest. Telethon is declared in `pyproject.toml` but not used yet. The rest are proposals.
 Rule for choosing: free, well known, and already used by the earlier studies where possible.
 
 | Need | Choice | Why | Other option |
@@ -15,6 +15,7 @@ Rule for choosing: free, well known, and already used by the earlier studies whe
 | Fake login page, from version 0.1 | A free Cloudflare Worker on its free address | Accepts nothing, logs every try; no domain or server needed | Honeypot software such as Cowrie (for SSH, later) |
 | Bait, later | Own domain on the same Cloudflare Worker | One unique address per bait, created by code | Small rented server |
 | AI model for messages and summaries | A local model through Ollama | Free; bait and evidence never leave the machine | Paid API (not for anything that contains bait) |
+| First party or third party | The Public Suffix List, through tldextract with the copy of the list that comes inside the package | Says where the registered name of a host ends (`co.uk`, `github.io`); used offline, nothing is fetched or cached | Comparing the last two labels of the name, which is wrong for such endings |
 | Domain ownership data | DuckDuckGo Tracker Radar and Disconnect list | Used by the UC Davis study to tell first party from third party | Manual labelling |
 | Scheduling | The operating system's scheduler (launchd or cron) | Nothing extra to run | A workflow tool |
 | Leak board | Static HTML built by a script, on static hosting | No server to attack | A web application |

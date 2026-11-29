@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -104,6 +104,7 @@ How capture works for a browser run:
 2. The test browser is started with that proxy, so every request goes through it, HTTPS included. The proxy signs each site with its own certificate; the test browser accepts that, and the proxy still checks each site's real certificate.
 3. When the browser has closed, the proxy is stopped. The full traffic of the test is in one file, `data/traffic/run-<run ID>.flows`.
 4. One capture_flow record is stored per request: time, method, host, path, and where to find the full request in the file.
+   For a website, each record is labelled first party (the host is on the tested website's own site) or third party (any other site). A site is the registered name according to the Public Suffix List, so `api.example.com` and `www.example.com` are one site. The label compares names, not owners: a tool's own second domain is labelled third party, and the owner of each host is still to be filled in.
 5. Each request is searched for the bait: in the address, the headers, the body and the messages the browser sent on a WebSocket. The bait is found as it is, URL-encoded, escaped as in JSON, or in base64. Bait that was encoded another way, encrypted or split up is not found, so "not seen" is weaker than "seen".
 
 The proxy keeps its certificate and settings in `data/mitmproxy/`. Nothing outside the project folder is read or changed: no system proxy, no system certificate store.

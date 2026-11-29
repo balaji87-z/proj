@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs, the recording of canary events with the control checks and the self-test, and a private experiment report. No bait has been sent yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels, the recording of canary events with the control checks and the self-test, and a private experiment report. No bait has been sent yet.
 
 ## The idea in four lines
 
@@ -57,7 +57,7 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
 
 ```
-uv sync                         # Python 3.12, Playwright, mitmproxy, pytest
+uv sync                         # Python 3.12, Playwright, mitmproxy, tldextract, pytest
 uv run playwright install chromium
 uv run pytest
 uv run python -m canarychat.db  # creates data/canarychat.sqlite

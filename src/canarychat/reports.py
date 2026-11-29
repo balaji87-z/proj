@@ -92,6 +92,10 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
         "",
         "- No canary event is not proof that nothing leaked. A leak that never uses the bait is not seen.",
         "- Traffic shows only what leaves our test browser, not what a tool's own server passes on.",
+        (
+            "- First party and third party compare the site of a host with the site of the tested website. "
+            "They do not say who owns a host, so traffic counts as verified only when the owner is filled in."
+        ),
         "- Whether the saved raw traffic and raw alerts still exist on disk is not checked here.",
     ]
     return "\n".join(lines) + "\n"
@@ -146,6 +150,9 @@ def _traffic(conn, until):
     for row in rows:
         problems = []
         if row["party"] is None:
+            problems.append("this host has no first or third party label")
+        if row["host_owner"] is None:
+            # A third party label says only that the host is on another site than the tool's.
             problems.append("the owner of this host is not known")
         if row["runs"] < RUNS_NEEDED:
             problems.append(f"seen in {row['runs']} run; {RUNS_NEEDED} separate runs are needed")

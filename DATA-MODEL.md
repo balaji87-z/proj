@@ -85,7 +85,8 @@ One row per network request seen during a run.
 | --- | --- |
 | id, run_id | Links |
 | time, method, host, path | The request |
-| host_owner, party | Owner of the domain; first or third party. Empty until the host has been labelled |
+| party | first or third, set when the request is stored. first: the host is on the same site as the tested website (the tool's address), where a site is the registered name from the Public Suffix List, so `www.example.com` and `api.example.com` are one site. third: any other site. Empty when the tool is not a website |
+| host_owner | Owner of the domain. Empty until the host has been labelled. The party label compares names only: a tool's own second domain is also labelled third, so "Shares prompts" needs the owner as well |
 | bait_seen, bait_encoding | Whether the bait appears in the request, and in which encoding: plain, url, json or base64. Empty when the request was not searched |
 | raw_ref | Pointer to the full saved request: the traffic file of the run, then `#`, then the ID of the request inside it |
 

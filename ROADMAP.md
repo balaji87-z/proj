@@ -37,6 +37,7 @@ Check: for each of the 5 sites, a list of the companies its page sent the messag
 Needs from the owner: an email address where alarms are sent.
 
 State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3). The web adapter sent a question with no bait to each of the 5 sites with traffic capture on, and read the answer.
+For step 4, each captured request now says whether it went to the tested site or to another site. That gives a list of sites, not yet a list of companies: the owner of each site is still to be looked up.
 
 ## Release 2: version 0.1 (websites)
 
@@ -60,7 +61,7 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 | 1. Database | Built |
 | 2. Bait maker | Partly: bait can be stored; nothing makes the values yet |
 | 3. Web adapter | Partly: the adapter and 5 of 20 sites; it does not send bait or save the message yet |
-| 4. Traffic capture | Partly: every request of a browser run is saved and searched for the bait; first party and third party labels are missing |
+| 4. Traffic capture | Partly: every request of a browser run is saved, searched for the bait and labelled first party or third party against the website being tested. The label compares sites (the registered name, from the Public Suffix List), not owners: a tool's own second domain is labelled third party. The owner of each host is not filled in yet, and the report counts traffic as verified only when it is |
 | 5. Receivers and matcher | Partly: an alert in hand is recorded and traced to its tool; no real receiver is connected |
 | 6. Classifier | Partly: control alarm, self-test and the control checks; the other six classes and the result levels are missing |
 | 7. Daily runs | Partly: the daily limit and the recording of failed and blocked runs; no schedule, retry or breakage report |
