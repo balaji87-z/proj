@@ -165,9 +165,10 @@ def test_the_database_is_opened_for_reading_only(path, disk, monkeypatch):
 
     read_only = f"{(disk / 'copy.sqlite.partial').as_uri()}?mode=ro&immutable=1"
     assert [name for name in opened if "test.sqlite" in name] == [f"{path.as_uri()}?mode=ro"] * 2  # the look, the copy
-    # SQLite makes the copy in memory. The new file is written by the program itself and is only read by SQLite,
-    # as a file that stands alone: once to look at it and once to compare its records.
-    assert [name for name in opened if "test.sqlite" not in name] == [":memory:", read_only, read_only]
+    # SQLite writes the copy under its second name, in the private folder, and may make no file there. Under its
+    # own name the copy is only read, as a file that stands alone: once to look at it and once to compare its records.
+    written = f"{(disk / 'copy.sqlite.partial.work' / 'copy').as_uri()}?mode=rw"
+    assert [name for name in opened if "test.sqlite" not in name] == [written, read_only, read_only]
 
 
 @pytest.mark.parametrize("version", OLD_SCHEMAS)
@@ -393,11 +394,28 @@ def test_a_copy_that_is_damaged_is_not_accepted_as_a_backup(path, disk, monkeypa
 
 def test_a_sound_copy_that_does_not_hold_the_records_of_the_database_is_not_accepted(tmp_path, path, disk, monkeypatch):
     database(path)
+    other = tmp_path / "data" / "other.sqlite"  # as large as the database, sound, and one record is another
+    other.parent.mkdir(mode=0o700)
+    other.write_bytes(path.read_bytes())
+    by_hand(other, "UPDATE capture_flow SET host = 'cdn7.example.invalid.' WHERE id = 8")
+    another = sqlite3.connect(other)
+    before = as_it_is(path.parent)
+    monkeypatch.setattr(db, "_copy_pages", lambda source, copy, progress: another.backup(copy))
+
+    with pytest.raises(db.BackupIncomplete, match="does not hold the records of the database, so it is not kept as a backup"):
+        db.backup(disk / "copy.sqlite", path)
+
+    another.close()
+    assert names_in(disk) == [] and as_it_is(path.parent) == before
+
+
+def test_a_sound_copy_that_is_shorter_than_the_database_is_not_accepted(tmp_path, path, disk, monkeypatch):
+    database(path)
     emptier = db.connect(tmp_path / "data" / "emptier.sqlite")
     before = as_it_is(path.parent)
     monkeypatch.setattr(db, "_copy_pages", lambda source, copy, progress: emptier.backup(copy))
 
-    with pytest.raises(db.BackupIncomplete, match="does not hold the records of the database, so it is not kept as a backup"):
+    with pytest.raises(db.BackupIncomplete, match="was not written to its end"):
         db.backup(disk / "copy.sqlite", path)
 
     emptier.close()
@@ -425,7 +443,7 @@ def test_a_copy_that_was_never_written_is_not_accepted(path, disk, monkeypatch):
     database(path)
     monkeypatch.setattr(db, "_copy_pages", lambda source, copy, progress: None)
 
-    with pytest.raises(db.BackupIncomplete, match="did not pass its check \\(it carries no schema version and holds no tables"):
+    with pytest.raises(db.BackupIncomplete, match="was not written to its end"):
         db.backup(disk / "copy.sqlite", path)
 
     assert names_in(disk) == []
@@ -526,8 +544,10 @@ def test_a_backup_whose_program_is_killed_leaves_a_file_that_does_not_carry_the_
 
     killed_while_backing_up(path, disk / "copy.sqlite")
 
-    assert names_in(disk) == ["copy.sqlite.partial"]  # no backup, and no journal either: SQLite keeps none for the copy
-    assert mode_of(disk / "copy.sqlite.partial") == 0o600
+    # No backup: the unfinished copy, and the private folder with its second name. SQLite kept no journal for it.
+    assert names_in(disk) == ["copy.sqlite.partial", "copy.sqlite.partial.work"]
+    assert names_in(disk / "copy.sqlite.partial.work") == ["copy"]
+    assert mode_of(disk / "copy.sqlite.partial") == 0o600 and mode_of(disk / "copy.sqlite.partial.work") == 0o500
     assert as_it_is(path.parent) == before
 
 
@@ -797,7 +817,9 @@ def test_a_link_to_a_folder_is_judged_by_the_folder_it_leads_to(tmp_path, path, 
     assert made.path == disk / "copy.sqlite" and made.path.exists()
 
 
-@pytest.mark.parametrize("name", ["copy.sqlite-journal", "copy.sqlite-wal", "copy.sqlite-shm", "copy.sqlite.partial", ".."])
+@pytest.mark.parametrize(
+    "name", ["copy.sqlite-journal", "copy.sqlite-wal", "copy.sqlite-shm", "copy.sqlite.partial", "copy.sqlite.partial.work", ".."]
+)
 def test_a_name_that_working_files_have_is_not_a_name_for_a_backup(path, disk, name):
     database(path)
 
@@ -825,7 +847,7 @@ def test_a_place_that_does_not_keep_a_file_private_gets_no_backup(path, disk, mo
     assert names_in(disk) == []
 
 
-def test_a_place_where_a_finished_copy_cannot_be_given_its_name_safely_gets_no_backup(path, disk, monkeypatch):
+def test_a_place_where_a_file_cannot_be_given_a_second_name_gets_no_backup(path, disk, monkeypatch):
     """Some disks cannot give a file a second name. Renaming instead could write over a file that appeared meanwhile."""
     database(path)
 
@@ -833,6 +855,23 @@ def test_a_place_where_a_finished_copy_cannot_be_given_its_name_safely_gets_no_b
         raise PermissionError("dummy: this disk has no hard links")
 
     monkeypatch.setattr(os, "link", no_second_names)
+
+    with pytest.raises(db.BackupRefused, match=r"could not be given a second name in .* \(PermissionError\)"):
+        db.backup(disk / "copy.sqlite", path)
+
+    assert names_in(disk) == []
+
+
+def test_a_finished_copy_that_cannot_be_given_its_name_safely_is_not_renamed_and_not_kept(path, disk, monkeypatch):
+    database(path)
+    real_link = os.link
+
+    def no_name_for_the_backup(source, target):
+        if Path(target).name == "copy.sqlite":
+            raise PermissionError("dummy: no more names on this disk")
+        real_link(source, target)
+
+    monkeypatch.setattr(os, "link", no_name_for_the_backup)
 
     with pytest.raises(db.BackupIncomplete, match=r"could not be given the name .* \(PermissionError\)"):
         db.backup(disk / "copy.sqlite", path)
@@ -937,10 +976,14 @@ def test_the_backup_command_names_what_a_killed_backup_left_in_the_folder(tmp_pa
 
     done = command()
 
-    left = db.backup_dir() / "cut-off.sqlite.partial"
+    left = [db.backup_dir() / "cut-off.sqlite.partial", db.backup_dir() / "cut-off.sqlite.partial.work"]
     assert done.returncode == 0
-    assert done.stdout.splitlines()[-1] == f"Note: {left} is left from a backup that was cut off. It is not a backup, and it can hold bait."
-    assert left.exists()
+    assert done.stdout.splitlines()[-2:] == [
+        f"Note: {left[0]} is left from a backup that was cut off. It is not a backup, and it can hold bait.",
+        f"Note: the folder {left[1]} is left from a backup that was cut off. It holds a second name of an unfinished "
+        "copy, which can hold bait. It is closed to changes: chmod u+w it before removing it.",
+    ]
+    assert left[0].is_file() and names_in(left[1]) == ["copy"]
 
 
 def test_the_check_command_does_not_call_what_a_cut_off_backup_left_sound_even_when_it_is_whole(path, disk):

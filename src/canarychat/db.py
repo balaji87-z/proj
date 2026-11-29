@@ -908,10 +908,14 @@ class BackupIncomplete(BackupRefused):
 BACKUP_FOLDER = "backups"
 # The name a backup has until it is accepted. A file of this name is never a backup.
 PARTIAL = ".partial"
+# The folder a backup keeps beside its unfinished copy while SQLite writes it: the name of the copy with this
+# added. It is private and closed to new files, holds a second name of the copy and nothing else, and is gone
+# before the copy is checked.
+WORKING = PARTIAL + ".work"
+# The second name of the copy, in that folder. SQLite opens the copy under this name only.
+_SECOND_NAME = "copy"
 # How many pages SQLite copies in one step. Between two steps a Ctrl-C is heard.
 _BACKUP_STEP = 256
-# How many bytes of the copy are written to the file at a time.
-_WRITE_STEP = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -943,7 +947,7 @@ def _what_is_there(path: Path) -> str:
 def _backup_place(target: Path, source: Path) -> Path:
     """The full path a backup may be written to. Raises BackupRefused for a place that is not safe or not free."""
     name = target.name
-    if name in ("", "..") or name.endswith(_BESIDE[1:] + (PARTIAL,)):
+    if name in ("", "..") or name.endswith(_BESIDE[1:] + (PARTIAL, WORKING)):
         raise BackupRefused(f"{target} is not a name for a backup: SQLite and this code use such names for working files")
     try:
         folder = target.parent.resolve(strict=True)
@@ -983,6 +987,8 @@ def _backup_place(target: Path, source: Path) -> Path:
     partial = place.with_name(name + PARTIAL)
     if os.path.lexists(partial):
         raise _unfinished_in_the_way(partial, place)
+    if os.path.lexists(_working_folder(place)):
+        raise _folder_in_the_way(place)
     for file in _beside_a_backup(place):
         if os.path.lexists(file):
             raise BackupRefused(
@@ -998,6 +1004,17 @@ def _unfinished_in_the_way(partial: Path, place: Path) -> BackupRefused:
     )
 
 
+def _working_folder(place: Path) -> Path:
+    return place.with_name(place.name + WORKING)
+
+
+def _folder_in_the_way(place: Path) -> BackupRefused:
+    return BackupRefused(
+        f"{_working_folder(place)} is in the way of a backup to {place}: it has the name of the working folder of a "
+        "backup that is being written at this moment or was cut off; it was not touched"
+    )
+
+
 def _beside_a_backup(place: Path) -> list[Path]:
     """The names that SQLite would take for working files of a backup, or of the copy it is until it is accepted."""
     partial = place.with_name(place.name + PARTIAL)
@@ -1007,8 +1024,9 @@ def _beside_a_backup(place: Path) -> list[Path]:
 def _refuse_what_appeared(place: Path) -> None:
     """Raise BackupRefused if another program has put a file where the backup, or a working file of it, would be.
 
-    This code makes no such file and SQLite is given no chance to, so whatever is there is somebody else's.
-    It is left alone, and so that SQLite never takes it for a working file of the backup, no backup is made.
+    This code makes no such file, and SQLite is given the copy under another name in a folder of its own, so
+    whatever is there is somebody else's. It is left alone, and so that SQLite never takes it for a working
+    file of the backup, no backup is made.
     """
     for file in (place, *_beside_a_backup(place)):
         if os.path.lexists(file):
@@ -1038,12 +1056,14 @@ def _copy_pages(source: sqlite3.Connection, copy: sqlite3.Connection, progress) 
     source.backup(copy, pages=_BACKUP_STEP, progress=progress)
 
 
-def _copy(source: Path, progress, timeout: float) -> tuple[str, int, tuple[str, int], bytes]:
-    """Copy the database, from one moment of it. Gives that moment, the schema version, the contents and the copy.
+def _copy(source: Path, second: Path, progress, timeout: float) -> tuple[str, int, tuple[str, int], int]:
+    """Copy the database, from one moment of it, into the file under its second name.
 
-    The copy is made in memory and given back as the bytes of a database file. SQLite is not let near the file
-    of the backup for writing: beside every file it writes to it keeps a journal under a name it takes for
-    its own, and it would write into, play back and delete whatever another program had put under that name.
+    Gives that moment, the schema version, the contents, and the size in bytes that the copy must have.
+
+    SQLite writes the pages into the file as it reads them, a few at a time, so no more of the database is
+    held in memory than the page caches of the two connections. It keeps no journal for the copy: one would
+    only be of use for going back to the empty file, and an unfinished copy is thrown away whole.
     """
     taken = sqlite3.connect(f"{source.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout)
     try:
@@ -1053,13 +1073,16 @@ def _copy(source: Path, progress, timeout: float) -> tuple[str, int, tuple[str, 
         version = taken.execute("PRAGMA user_version").fetchone()[0]
         taken.execute("SELECT count(*) FROM sqlite_master").fetchone()
         taken_at = utc_now()
-        copy = sqlite3.connect(":memory:")
+        size = taken.execute("PRAGMA page_count").fetchone()[0] * taken.execute("PRAGMA page_size").fetchone()[0]
+        # mode=rw: SQLite opens the file that is there and makes none.
+        copy = sqlite3.connect(f"{second.as_uri()}?mode=rw", uri=True, timeout=timeout)
         try:
+            if copy.execute("PRAGMA journal_mode=OFF").fetchone()[0] != "off":
+                raise BackupIncomplete("SQLite would keep a journal for the copy, and no working file is kept for a backup")
             _copy_pages(taken, copy, progress)
-            image = copy.serialize()
         finally:
             copy.close()
-        return taken_at, version, _contents(taken), image
+        return taken_at, version, _contents(taken), size
     finally:
         taken.rollback()
         taken.close()
@@ -1074,13 +1097,6 @@ def _flush(handle: int) -> None:
     os.fsync(handle)
 
 
-def _write(handle: int, image: bytes) -> None:
-    """Put the copy into the file this call made: through the open file, so it goes into no file but that one."""
-    rest = memoryview(image)
-    while rest:
-        rest = rest[os.write(handle, rest[:_WRITE_STEP]) :]
-
-
 def _is_the_file(path: Path, made: os.stat_result) -> bool:
     """Whether the file under this name is the one this call made. The name alone does not say so."""
     try:
@@ -1090,13 +1106,93 @@ def _is_the_file(path: Path, made: os.stat_result) -> bool:
     return (status.st_dev, status.st_ino) == (made.st_dev, made.st_ino)
 
 
+def _set_the_folder(folder: Path, made_folder: os.stat_result, mode: int) -> list[str] | None:
+    """Give the folder this call made these permissions and say what is in it. None if that could not be done.
+
+    The folder is told by what it is: it is opened without following a link, and nothing is changed unless
+    what was opened is the folder that was made.
+    """
+    try:
+        handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        status = os.fstat(handle)
+        if (status.st_dev, status.st_ino) != (made_folder.st_dev, made_folder.st_ino):
+            return None
+        os.fchmod(handle, mode)
+        if stat.S_IMODE(os.fstat(handle).st_mode) != mode:
+            return None
+        return sorted(os.listdir(handle))
+    except OSError:
+        return None
+    finally:
+        os.close(handle)
+
+
+def _second_name(place: Path, made: os.stat_result) -> tuple[Path, os.stat_result]:
+    """Make the private folder beside the copy and give the copy a second name in it. Gives that name and the folder.
+
+    SQLite takes the names of its working files from the name it opens a database under: that name with
+    "-journal", "-wal" or "-shm" added. Whatever lies under such a name it reads, plays into the database
+    and deletes. Under its second name those names are in a folder that this call makes, which only this
+    user can enter. Once the second name is in it, the folder is closed: no file can be made in it any more,
+    by SQLite or by anybody else, and only then is it looked into. So SQLite finds the copy there and
+    nothing else. The names beside the copy and beside the backup are not SQLite's to touch: what another
+    program puts there stays.
+    """
+    partial = place.with_name(place.name + PARTIAL)
+    folder = _working_folder(place)
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        raise _folder_in_the_way(place) from None
+    except OSError as failure:
+        raise BackupRefused(f"no folder can be made in {place.parent} ({type(failure).__name__})") from None
+    made_folder = os.lstat(folder)
+    try:
+        if not stat.S_ISDIR(made_folder.st_mode) or made_folder.st_uid != os.geteuid() or stat.S_IMODE(made_folder.st_mode) & 0o077:
+            raise BackupRefused(f"a folder made in {place.parent} is not this user's alone: that place does not keep permissions")
+        second = folder / _SECOND_NAME
+        if not _is_the_file(partial, made):
+            raise BackupIncomplete(f"{partial} is not the file this backup made any more; what is there now was not touched")
+        try:
+            os.link(partial, second)
+        except OSError as failure:
+            raise BackupRefused(
+                f"the copy could not be given a second name in {folder} ({type(failure).__name__}): a place for a "
+                "backup must be able to give a file a second name"
+            ) from None
+        # SQLite is given the second name only if it leads to the copy and nothing else is in the folder.
+        if _set_the_folder(folder, made_folder, 0o500) != [_SECOND_NAME] or not _is_the_file(second, made):
+            raise BackupIncomplete(f"{folder} is not as this backup made it; what is there was not touched")
+    except BaseException:
+        _leave_the_folder(folder, made_folder, made)
+        raise
+    return second, made_folder
+
+
+def _leave_the_folder(folder: Path, made_folder: os.stat_result, made: os.stat_result) -> bool:
+    """Take the second name off the copy and take away the folder made for it, and nothing else. True if it is gone.
+
+    Both are told by what they are, not by their names. The folder goes only if it is empty then: what another
+    program put into it stays, and the folder with it.
+    """
+    with suppress(OSError):
+        if _set_the_folder(folder, made_folder, 0o700) is not None:
+            if _is_the_file(folder / _SECOND_NAME, made):
+                os.unlink(folder / _SECOND_NAME)
+            os.rmdir(folder)
+    return not os.path.lexists(folder)
+
+
 def _discard(partial: Path, made: os.stat_result) -> None:
     """Take the working name off the file that this call made, and remove nothing else.
 
     The file is told by what it is, not by its name: if another file is under the name by now, it stays.
-    Nothing beside it is removed either. This code keeps no working file for the copy and SQLite never
-    writes to it, so a journal or any other file next to it was made by somebody else. To be called while
-    the file is still open here: until then nothing else can take its place in the eyes of this check.
+    Nothing beside it is removed either. This code keeps no working file beside the copy and SQLite knows
+    the copy under another name, so a journal or any other file next to it was made by somebody else. To be
+    called while the file is still open here: until then nothing else can take its place in the eyes of this check.
     """
     with suppress(OSError):
         if _is_the_file(partial, made):
@@ -1125,19 +1221,25 @@ def backup(
     raised for the others, FileNotFoundError where there is none, and BackupRefused for one that was left in
     the middle of a write, because reading alone cannot undo that write.
 
-    The copy is made by SQLite's backup API, from one moment of the database, in memory. This code then
-    writes it into a file that it creates itself under the name of the backup with ".partial" added,
-    readable by its owner only. SQLite never writes to that file, so no journal is kept beside it. It gets
+    The copy is made by SQLite's backup API, from one moment of the database, into a file that this code
+    creates itself under the name of the backup with ".partial" added, readable by its owner only. SQLite
+    writes the pages into it as it reads them, so a large database is never held in memory. For that it is
+    given the file under a second name, in a private folder made beside it (the same name with ".partial.work"
+    added), and it keeps no journal: its working files would be in that folder, never beside the copy, and
+    while SQLite has the copy open no file can be made in that folder (permissions 500). The folder is taken
+    away again before the copy is checked. The copy gets
     the name of the backup only when all of this holds: SQLite's integrity check and the check of every link between
     records pass on the copy, it has the tables and rules of its schema version, and a hash over every record
     in it is the same as over the records of the database at that moment. An accepted backup can only be read
     (permissions 400). Until then no file carries the name of the backup, so a backup that was interrupted,
     or that failed its check, is never taken for one. What was written of it is taken away again, unless
-    the program was killed outright: then the ".partial" file stays, and it is in the way of the same name.
+    the program was killed outright: then the ".partial" file and its folder stay, and they are in the way
+    of the same name. The folder is still closed then: it takes "chmod u+w" before it can be removed.
 
-    The only file this call ever removes is the ".partial" file it created itself, and it tells that file by
-    what it is, not by its name. A file that another program puts under that name, under the name of the
-    backup or under the name of a working file of either, at any moment, is not written to, not played into
+    All this call ever removes is the ".partial" file it created itself, the folder it made for it and the
+    second name of the file in that folder, and it tells each by what it is, not by its name. A file that
+    another program puts under one of those names, into that folder, under the name of the backup or under
+    the name of a working file of the copy or the backup, at any moment, is not written to, not played into
     the copy and not removed: the backup is refused, or given up, and that file stays as it is.
 
     BackupRefused is raised, and nothing is written, for a target that is already there (a file, a folder
@@ -1180,20 +1282,32 @@ def backup(
         raise BackupRefused(f"no file can be made in {place.parent} ({type(failure).__name__})") from None
     try:
         made = os.fstat(handle)
+        made_folder = None
         try:
             if made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) & 0o077:
                 raise BackupRefused(f"a file made in {place.parent} is not this user's alone: that place does not keep permissions")
-            taken_at, version, contents, image = _copy(source, progress, timeout)
-            _write(handle, image)
+            second, made_folder = _second_name(place, made)
+            taken_at, version, contents, size = _copy(source, second, progress, timeout)
+            if not _leave_the_folder(second.parent, made_folder, made):
+                raise BackupIncomplete(
+                    f"{second.parent} could not be taken away again: it is not as this backup made it; "
+                    "what is there was not touched"
+                )
+            made_folder = None
             _flush(handle)
             # From here on the copy is read by its name, so the name must still lead to the file that was written.
             # And nothing may lie where a working file of the backup would be: whoever opens the backup later
             # has SQLite take such a file for a part of it.
             _refuse_what_appeared(place)
-            if os.fstat(handle).st_size != len(image):
+            if os.fstat(handle).st_size != size:
                 raise BackupIncomplete(f"the copy for {place} was not written to its end")
             if not _is_the_file(partial, made):
                 raise BackupIncomplete(f"{partial} is not the file this backup wrote any more; what is there now was not touched")
+            if os.fstat(handle).st_nlink != 1:
+                raise BackupIncomplete(
+                    f"the copy for {place} has a second name that this backup did not give it, so it is not kept as a "
+                    "backup; the file under that name was not touched"
+                )
             # Read as a file that stands alone: SQLite looks at nothing beside the copy, so a journal or a log
             # that another program puts there in this moment is not played into it, added to or removed.
             copied = examine(partial, immutable=True)
@@ -1224,6 +1338,8 @@ def backup(
             if not _is_the_file(place, made):
                 raise BackupIncomplete(f"{place} is not the copy this backup wrote; what is there was not touched")
         except BaseException as failure:
+            if made_folder is not None:
+                _leave_the_folder(_working_folder(place), made_folder, made)
             _discard(partial, made)
             if isinstance(failure, (sqlite3.Error, OSError)):
                 if _in_use(failure):
@@ -1291,6 +1407,11 @@ def _backup_command(target: Path | None) -> int:
     print("The database itself was only read.")
     for left in sorted(made.path.parent.glob(f"*{PARTIAL}")):
         print(f"Note: {left} is left from a backup that was cut off. It is not a backup, and it can hold bait.")
+    for left in sorted(made.path.parent.glob(f"*{WORKING}")):
+        print(
+            f"Note: the folder {left} is left from a backup that was cut off. It holds a second name of an unfinished "
+            "copy, which can hold bait. It is closed to changes: chmod u+w it before removing it."
+        )
     return 0
 
 
