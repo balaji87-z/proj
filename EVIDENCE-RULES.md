@@ -70,6 +70,8 @@ All must be true:
 
 If any check fails, the event is recorded but supports no claim.
 
+The experiment report makes checks 1, 2, 3, 6 and 7 from the database and calls an event that passes them "verified evidence". Checks 4, 5 and 8 need a person, so "verified evidence" is not yet a claim. For traffic, "verified" means the two separate runs in section 3 were seen and the host is known to belong to another company.
+
 ## 5. Finding where in the chain the leak is
 
 A canary shows that a message leaked. It does not show where. A message can pass through the tool, a router, a model provider and their logging services.

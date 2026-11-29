@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, and the recording of canary events with the control checks and the self-test. No bait has been sent yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, the recording of canary events with the control checks and the self-test, and a private experiment report. No bait has been sent and no traffic has been captured yet.
 
 ## The idea in four lines
 
@@ -62,6 +62,7 @@ uv run playwright install chromium
 uv run pytest
 uv run python -m canarychat.db  # creates data/canarychat.sqlite
 uv run python -m canarychat.runner  # sends one question with no bait to each website and records the result
+uv run python -m canarychat.reports  # writes the private experiment report to data/reports/
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
 

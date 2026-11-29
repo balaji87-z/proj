@@ -1,4 +1,352 @@
 """Outputs: the private evidence report, the public leak board and the block list (PRD O1 to O4).
 
 Public outputs are built only from published findings and test counts.
+
+So far: the private experiment report. It sorts what the database holds into verified evidence,
+observations that are not evidence yet, and tests that are complete, incomplete, failed or blocked.
+It gives no result level, and it never prints a bait value, a message, an answer or a request path.
+
+    uv run python -m canarychat.reports     # writes data/reports/experiment-<date>.md and prints it
 """
+
+import os
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from canarychat import db
+from canarychat.classifier import control_status
+from canarychat.receivers import self_test_status
+
+REPORT_DIR = Path("data") / "reports"
+
+# The classes that count as a leak (EVIDENCE-RULES.md section 2).
+LEAK_CLASSES = {"credential_use": "strong", "delayed_access": "weak"}
+# A "Shares prompts" result needs the bait in traffic in this many separate runs (section 3).
+RUNS_NEEDED = 2
+# Traffic can be captured only where the test runs in our own browser (ARCHITECTURE.md section 4).
+TRAFFIC_TYPES = ("website", "extension")
+
+
+def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
+    now = now or db.utc_now()
+    tests = _tests(conn, now)
+    traffic = _traffic(conn, now)
+    events = _events(conn, now)
+    verified = [item for item in traffic + events if not item["problems"]]
+    unverified = [item for item in traffic + events if item["problems"]]
+
+    lines = [
+        "# CanaryChat experiment report",
+        "",
+        f"Made {now} from the database. Private: findings in it have not been disclosed or published.",
+        "This report gives no result level and makes no claim about any tool.",
+        "",
+        "## 1. Summary",
+        "",
+        _bottom_line(verified, tests),
+        "",
+        *_table(
+            ["", "Count"],
+            [
+                ["Tools with at least one test", len({test["tool"] for test in tests})],
+                ["Tests", len(tests)],
+                *[[f"Tests: {state}", sum(test["state"] == state for test in tests)] for state in _STATES],
+                ["Verified evidence", len(verified)],
+                ["Observations that are not evidence yet", len(unverified)],
+            ],
+        ),
+        "",
+        "What the words mean:",
+        "",
+        "- Complete test: the bait was sent, an answer came back and the traffic was captured.",
+        "- Incomplete test: the message went out, but one of those parts is missing. It supports no evidence.",
+        "- Failed test: the adapter broke or no answer came. Blocked test: a login or bot check stopped it.",
+        "- Verified evidence: an observation that passed every check the database can make.",
+        "  Checks 4, 5 and 8 in EVIDENCE-RULES.md section 4 need a person and are still required before any claim.",
+        "",
+        "## 2. Our own checks",
+        "",
+        *_own_checks(conn, now),
+        "",
+        "## 3. Verified evidence",
+        "",
+        *(_evidence_table(verified, with_reason=False) if verified else ["None."]),
+        "",
+        "## 4. Observations that are not evidence yet",
+        "",
+        *(_evidence_table(unverified, with_reason=True) if unverified else ["None."]),
+        "",
+        "## 5. Tests by tool",
+        "",
+        *_tests_by_tool(tests),
+        "",
+        "## 6. Tests that are not complete",
+        "",
+        *_open_tests(tests),
+        "",
+        "## 7. Limits",
+        "",
+        "- No canary event is not proof that nothing leaked. A leak that never uses the bait is not seen.",
+        "- Traffic shows only what leaves our test browser, not what a tool's own server passes on.",
+        "- Whether the saved raw traffic and raw alerts still exist on disk is not checked here.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+_STATES = ("complete", "incomplete", "failed", "blocked")
+
+
+def _tests(conn, now):
+    rows = conn.execute(
+        "SELECT run.id, run.started_at, run.result, run.error, tool.name AS tool, tool.type, "
+        "(SELECT count(*) FROM message WHERE run_id = run.id) AS messages, "
+        "(SELECT count(*) FROM capture_flow WHERE run_id = run.id) AS flows, "
+        "(SELECT count(*) FROM capture_flow WHERE run_id = run.id AND bait_seen IS NULL) AS unsearched "
+        "FROM run JOIN tool ON tool.id = run.tool_id WHERE run.started_at <= ? ORDER BY run.started_at, run.id",
+        (now,),
+    )
+    tests = []
+    for row in rows:
+        test = dict(row)
+        if row["result"] is None:
+            state, notes = "incomplete", ["the run never finished"]
+        elif row["result"] != "sent":
+            state, notes = row["result"], [row["error"] or "no error recorded"]
+            if row["messages"]:
+                notes.append("its bait counts as used")
+        else:
+            notes = []
+            if not row["messages"]:
+                notes.append("no bait was sent (a check of the adapter only)")
+            if row["type"] in TRAFFIC_TYPES:
+                if not row["flows"]:
+                    notes.append("no traffic was captured")
+                elif row["unsearched"]:
+                    notes.append("the captured traffic was not searched for the bait")
+            state = "incomplete" if notes else "complete"
+        tests.append(test | {"state": state, "notes": notes})
+    return tests
+
+
+def _traffic(conn, now):
+    """Bait seen in traffic to a host that is not the tool's own, per tool and host."""
+    rows = conn.execute(
+        "SELECT tool.name AS tool, flow.host, flow.host_owner, flow.party, "
+        "count(DISTINCT flow.run_id) AS runs, min(flow.time) AS first, max(flow.time) AS last "
+        "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
+        "WHERE flow.bait_seen = 1 AND flow.party IS NOT 'first' AND flow.time <= ? "
+        "GROUP BY tool.id, flow.host, flow.host_owner, flow.party ORDER BY tool.name, flow.host",
+        (now,),
+    )
+    items = []
+    for row in rows:
+        problems = []
+        if row["party"] is None:
+            problems.append("the owner of this host is not known")
+        if row["runs"] < RUNS_NEEDED:
+            problems.append(f"seen in {row['runs']} run; {RUNS_NEEDED} separate runs are needed")
+        owner = f" ({row['host_owner']})" if row["host_owner"] else ""
+        items.append({
+            "kind": "Traffic",
+            "tool": row["tool"],
+            "what": f"The bait was seen in traffic from our test browser to {row['host']}{owner} in {row['runs']} run(s)",
+            "when": row["first"] if row["first"] == row["last"] else f"{row['first']} to {row['last']}",
+            "problems": problems,
+        })
+    return items
+
+
+def _events(conn, now):
+    """Accesses to bait that was made for a tool, each with the checks it does not pass."""
+    control = control_status(conn, until=now)
+    rows = conn.execute(
+        "SELECT event.id, event.occurred_at, event.kind, event.class, event.raw, bait.retired_at, "
+        "message.sent_at, run.result, tool.name AS tool, tool.tool_group, "
+        "(SELECT count(*) FROM bait AS control WHERE control.purpose = 'control' "
+        " AND control.created_at <= event.occurred_at) AS control_baits "
+        "FROM canary_event AS event "
+        "JOIN bait_value ON bait_value.id = event.bait_value_id JOIN bait ON bait.id = bait_value.bait_id "
+        "LEFT JOIN message ON message.bait_id = bait.id LEFT JOIN run ON run.id = message.run_id "
+        "LEFT JOIN tool ON tool.id = run.tool_id "
+        "WHERE bait.purpose = 'tool' AND event.occurred_at <= ? ORDER BY event.occurred_at, event.id",
+        (now,),
+    )
+    items = []
+    for row in rows:
+        if row["sent_at"] is None:
+            problems = ["the bait was never sent to a tool, so this access points at our own store"]
+        elif row["tool_group"] == "control":
+            problems = ["the bait went to our own control tool; this is a control alarm, not a finding"]
+        elif row["class"] is None:
+            problems = ["not classified yet"]
+        elif row["class"] not in LEAK_CLASSES:
+            problems = [f"class {row['class']} does not count as a leak"]
+        else:
+            problems = []
+            if row["result"] != "sent":
+                problems.append("the test that carried the bait did not succeed, so the tool may never have got it")
+            if not row["control_baits"]:
+                problems.append("no control bait existed at the time (check 2)")
+            if not control.ok:
+                problems.append("a control alarm has been recorded (checks 2 and 3)")
+            if row["retired_at"] and row["occurred_at"] >= row["retired_at"]:
+                problems.append("it came after a disclosure that held the bait (check 6)")
+            if row["occurred_at"] < row["sent_at"]:
+                problems.append("its time is before the message was sent (check 7)")
+            if not row["raw"].strip():
+                problems.append("the raw alert is empty (check 7)")
+        what = f"Event {row['id']}: {row['kind']}, class {row['class'] or 'none'}"
+        if row["class"] in LEAK_CLASSES:
+            what += f" ({LEAK_CLASSES[row['class']]} evidence)"
+        if row["sent_at"] and row["occurred_at"] >= row["sent_at"]:
+            what += f", {_gap(row['sent_at'], row['occurred_at'])} after the message"
+        items.append({
+            "kind": "Canary",
+            "tool": row["tool"] or "none",
+            "what": what,
+            "when": row["occurred_at"],
+            "problems": problems,
+        })
+    return items
+
+
+def _gap(start: str, end: str) -> str:
+    minutes = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() / 60
+    if minutes < 120:
+        return f"{minutes:.0f} minute(s)"
+    if minutes < 48 * 60:
+        return f"{minutes / 60:.0f} hours"
+    return f"{minutes / 1440:.0f} days"
+
+
+def _bottom_line(verified, tests) -> str:
+    if verified:
+        return (
+            f"{len(verified)} observation(s) passed every check the database can make (section 3). "
+            "A person must still make the remaining checks before anything is claimed."
+        )
+    if not tests:
+        return "No test has been run. There is no evidence of any kind."
+    return "Nothing in this report is verified evidence about any tool."
+
+
+def _own_checks(conn, now):
+    control = control_status(conn, until=now)
+    control_baits = conn.execute(
+        "SELECT count(*) FROM bait WHERE purpose = 'control' AND created_at <= ?", (now,)
+    ).fetchone()[0]
+    if control.control_bait_alarms:
+        control_line = (
+            f"ALARM. Control bait was accessed {control.control_bait_alarms} time(s), first at "
+            f"{control.first_control_bait_alarm_at}. Our own store may have leaked: publishing stops, and results "
+            "that rest on bait made before that time are not trusted."
+        )
+    elif control_baits:
+        control_line = f"Silent. {control_baits} control bait(s) made, none accessed."
+    else:
+        control_line = "Not in place. No control bait has been made, so a leak of our own store would go unnoticed."
+    lines = [f"- Control bait: {control_line}"]
+    if control.control_tool_alarms:
+        lines.append(
+            f"- Control tool: ALARM. Bait sent to a tool we run ourselves was accessed "
+            f"{control.control_tool_alarms} time(s). The leak is not in the tools under test."
+        )
+
+    days = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT substr(created_at, 1, 10) FROM bait WHERE purpose = 'self_test' AND created_at <= ? "
+            "ORDER BY 1",
+            (now,),
+        )
+    ]
+    passed = [day for day in days if self_test_status(conn, day=day, now=now).passed]
+    today = self_test_status(conn, now=now)
+    if not days:
+        self_test_line = "Never run. It is not known that an alarm would reach the database, so silence means nothing."
+    else:
+        self_test_line = f"Passed on {len(passed)} of {len(days)} day(s) it was run"
+        self_test_line += f", last on {passed[-1]}. " if passed else ". "
+        self_test_line += f"Today: {'not run' if today.state == 'missing' else today.state}"
+        if today.without_alarm:
+            self_test_line += f" (no alarm yet for: {', '.join(today.without_alarm)})"
+        self_test_line += "."
+        if not passed:
+            self_test_line += " It is not known that an alarm would reach the database, so silence means nothing."
+    lines.append(f"- Receiver self-test: {self_test_line}")
+
+    strays = conn.execute(
+        "SELECT count(*) FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
+        "JOIN bait ON bait.id = bait_value.bait_id "
+        "WHERE bait.purpose = 'self_test' AND canary_event.class IS NOT 'self_test' AND canary_event.occurred_at <= ?",
+        (now,),
+    ).fetchone()[0]
+    if strays:
+        lines.append(f"- Self-test bait was accessed {strays} time(s) outside our own self-test. A person must look at this.")
+
+    sent = conn.execute("SELECT count(*) FROM message WHERE sent_at <= ?", (now,)).fetchone()[0]
+    lines.append(f"- Bait sent to tools: {sent} message(s)." if sent else "- Bait sent to tools: none, so no canary event about a tool can exist yet.")
+    return lines
+
+
+def _evidence_table(items, with_reason: bool):
+    headers = ["Kind", "Tool", "What was seen", "When (UTC)"] + (["Why it is not evidence yet"] if with_reason else [])
+    rows = [
+        [item["kind"], item["tool"], item["what"], item["when"]] + (["; ".join(item["problems"])] if with_reason else [])
+        for item in items
+    ]
+    return _table(headers, rows)
+
+
+def _tests_by_tool(tests):
+    if not tests:
+        return ["No test has been run."]
+    tools = {}
+    for test in tests:
+        counts = tools.setdefault(test["tool"], dict.fromkeys(_STATES, 0) | {"last": ""})
+        counts[test["state"]] += 1
+        counts["last"] = f"{test['state']} at {test['started_at']}"
+    return _table(
+        ["Tool", "Tests", "Complete", "Incomplete", "Failed", "Blocked", "Latest test"],
+        [
+            [tool, sum(counts[state] for state in _STATES), *[counts[state] for state in _STATES], counts["last"]]
+            for tool, counts in tools.items()
+        ],
+    )
+
+
+def _open_tests(tests):
+    rows = [
+        [test["id"], test["tool"], test["started_at"], test["state"], "; ".join(test["notes"])]
+        for test in tests
+        if test["state"] != "complete"
+    ]
+    if not rows:
+        return ["None." if tests else "No test has been run."]
+    return _table(["Run", "Tool", "Started (UTC)", "State", "What is missing or what went wrong"], rows)
+
+
+def _table(headers, rows):
+    def line(cells):
+        return "| " + " | ".join(str(cell).replace("|", "\\|") for cell in cells) + " |"
+
+    return [line(headers), line(["---"] * len(headers)), *[line(row) for row in rows]]
+
+
+def write_report(conn: sqlite3.Connection, folder: Path = REPORT_DIR) -> Path:
+    text = build_report(conn)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / f"experiment-{db.utc_now()[:10]}.md"
+    # The report names tools before any disclosure, so only the owner may read it.
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        file.write(text)
+    return path
+
+
+if __name__ == "__main__":
+    connection = db.connect()
+    written = write_report(connection)
+    connection.close()
+    print(written.read_text())
+    print(f"Written to {written}")

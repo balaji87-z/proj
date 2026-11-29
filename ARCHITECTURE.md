@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, and the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected).
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, and the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. Traffic capture is not built, so every website test so far is incomplete.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts

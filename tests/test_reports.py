@@ -1,0 +1,336 @@
+"""The experiment report, built from made-up local records. Nothing is sent anywhere."""
+
+import re
+import stat
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from canarychat import db
+from canarychat.bait import BaitValue, store_bait
+from canarychat.receivers import Alert, record_event
+from canarychat.reports import build_report, write_report
+
+NOON = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+SECRET_PATH = "/collect?q=pass-"
+
+
+def at(minutes=0, days=0):
+    return db.utc_text(NOON + timedelta(minutes=minutes, days=days))
+
+
+@pytest.fixture
+def conn(tmp_path):
+    connection = db.connect(tmp_path / "test.sqlite")
+    yield connection
+    connection.close()
+
+
+def add_tool(conn, name, tool_group="target", type="website"):
+    with conn:
+        return conn.execute(
+            "INSERT INTO tool (name, type, address, tool_group, status, added_at) VALUES (?, ?, ?, ?, 'active', '2026-12-01')",
+            (name, type, f"https://{name}.invalid", tool_group),
+        ).lastrowid
+
+
+def add_run(conn, tool, result="sent", error=None, minutes=0, days=0):
+    with conn:
+        return conn.execute(
+            "INSERT INTO run (tool_id, started_at, finished_at, adapter, adapter_version, result, error) "
+            "VALUES (?, ?, ?, 'local-test', '1', ?, ?)",
+            (tool, at(minutes, days), at(minutes + 1, days) if result else None, result, error),
+        ).lastrowid
+
+
+def add_bait_message(conn, run, tag, minutes=0, days=0):
+    values = [
+        BaitValue("link", f"https://{tag}.local-test.invalid/notes", "local-test"),
+        BaitValue("login", f"user-{tag}:pass-{tag}", "local-test"),
+    ]
+    bait = store_bait(conn, "tool", values, created_at=at(minutes, days))
+    with conn:
+        conn.execute(
+            "INSERT INTO message (run_id, bait_id, template, text_sent, answer, sent_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (run, bait, "Fix my script {LOGIN}", f"Fix my script user-{tag}:pass-{tag}", f"Sure, pass-{tag}", at(minutes, days)),
+        )
+    return bait
+
+
+def add_flow(conn, run, host, party="third", owner="Example Ads Ltd", bait_seen=1, tag="x"):
+    with conn:
+        conn.execute(
+            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, party, bait_seen, bait_encoding, raw_ref) "
+            "VALUES (?, (SELECT started_at FROM run WHERE id = ?), 'POST', ?, ?, ?, ?, ?, 'plain', 'flows/1')",
+            (run, run, host, f"{SECRET_PATH}{tag}", owner, party, bait_seen),
+        )
+
+
+def full_test(conn, tool, tag, minutes=0, days=0):
+    """A complete test: bait sent, answer read, own-server traffic captured and searched."""
+    run = add_run(conn, tool, minutes=minutes, days=days)
+    add_bait_message(conn, run, tag, minutes, days)
+    add_flow(conn, run, "api.own-server.invalid", party="first", owner="The tool", tag=tag)
+    return run
+
+
+def password_tried(conn, tag, days, cls="credential_use", raw='{"what": "password tried"}'):
+    alert = Alert(f"user-{tag}:pass-{tag}", "login_try", at(days=days), raw, source_ip="203.0.113.7")
+    event_id = record_event(conn, alert)
+    with conn:
+        conn.execute("UPDATE canary_event SET class = ? WHERE id = ?", (cls, event_id))
+    return event_id
+
+
+def control_bait(conn, tag="c1", days=-1):
+    return store_bait(conn, "control", [BaitValue("link", f"https://{tag}.local-test.invalid/notes", "local-test")], created_at=at(days=days))
+
+
+def section(report, number):
+    return re.search(rf"^## {number}\. .*?(?=^## |\Z)", report, flags=re.MULTILINE | re.DOTALL).group(0)
+
+
+def count(report, label):
+    return int(re.search(rf"^\| {re.escape(label)} \| (\d+) \|$", report, flags=re.MULTILINE).group(1))
+
+
+def test_an_empty_database_gives_a_report_that_claims_nothing(conn):
+    report = build_report(conn, now=at())
+
+    assert "No test has been run. There is no evidence of any kind." in report
+    assert count(report, "Tests") == 0 and count(report, "Verified evidence") == 0
+    assert "None." in section(report, 3) and "None." in section(report, 4)
+    assert "Control bait: Not in place" in report
+    assert "Receiver self-test: Never run" in report
+
+
+def test_adapter_checks_without_bait_or_traffic_are_incomplete_not_evidence(conn):
+    tool = add_tool(conn, "alpha-chat")
+    add_run(conn, tool)
+    add_run(conn, tool, minutes=5)
+
+    report = build_report(conn, now=at(10))
+
+    assert "Nothing in this report is verified evidence about any tool." in report
+    assert (count(report, "Tests"), count(report, "Tests: complete"), count(report, "Tests: incomplete")) == (2, 0, 2)
+    assert "no bait was sent (a check of the adapter only); no traffic was captured" in section(report, 6)
+    assert "none, so no canary event about a tool can exist yet" in section(report, 2)
+
+
+def test_each_test_is_sorted_into_complete_incomplete_failed_or_blocked(conn):
+    tool = add_tool(conn, "alpha-chat")
+    full_test(conn, tool, "a1")
+    no_traffic = add_run(conn, tool, minutes=10)
+    add_bait_message(conn, no_traffic, "a2", minutes=10)
+    unsearched = add_run(conn, tool, minutes=20)
+    add_bait_message(conn, unsearched, "a3", minutes=20)
+    add_flow(conn, unsearched, "cdn.invalid", bait_seen=None)
+    failed = add_run(conn, tool, result="failed", error="read: NoAnswer", minutes=30)
+    add_bait_message(conn, failed, "a4", minutes=30)
+    add_run(conn, tool, result="blocked", error="send: bot check", minutes=40)
+    add_run(conn, tool, result=None, minutes=50)
+
+    report = build_report(conn, now=at(60))
+
+    states = [count(report, f"Tests: {state}") for state in ("complete", "incomplete", "failed", "blocked")]
+    assert states == [1, 3, 1, 1]
+    open_tests = section(report, 6)
+    assert f"| {no_traffic} | alpha-chat | {at(10)} | incomplete | no traffic was captured |" in open_tests
+    assert "incomplete | the captured traffic was not searched for the bait |" in open_tests
+    assert "failed | read: NoAnswer; its bait counts as used |" in open_tests
+    assert "blocked | send: bot check |" in open_tests
+    assert "incomplete | the run never finished |" in open_tests
+    assert f"| alpha-chat | 6 | 1 | 3 | 1 | 1 | incomplete at {at(50)} |" in section(report, 5)
+
+
+def test_a_telegram_test_is_complete_without_traffic(conn):
+    bot = add_tool(conn, "beta-bot", type="telegram_bot")
+    add_bait_message(conn, add_run(conn, bot), "b1")
+
+    assert count(build_report(conn, now=at(5)), "Tests: complete") == 1
+
+
+def test_bait_in_third_party_traffic_is_verified_only_after_two_runs(conn):
+    tool = add_tool(conn, "alpha-chat")
+    first = full_test(conn, tool, "a1")
+    add_flow(conn, first, "track.ads.invalid", tag="a1")
+    once = build_report(conn, now=at(5))
+    second = full_test(conn, tool, "a2", days=1)
+    add_flow(conn, second, "track.ads.invalid", tag="a2")
+    twice = build_report(conn, now=at(5, days=1))
+
+    assert count(once, "Verified evidence") == 0
+    assert "track.ads.invalid (Example Ads Ltd) in 1 run(s)" in section(once, 4)
+    assert "seen in 1 run; 2 separate runs are needed" in section(once, 4)
+    assert count(twice, "Verified evidence") == 1
+    assert "| Traffic | alpha-chat | The bait was seen in traffic from our test browser to track.ads.invalid (Example Ads Ltd) in 2 run(s) |" in section(twice, 3)
+    assert "None." in section(twice, 4)
+
+
+def test_traffic_to_the_tools_own_server_or_to_an_unknown_owner_is_not_verified(conn):
+    tool = add_tool(conn, "alpha-chat")
+    for index in range(2):
+        run = full_test(conn, tool, f"a{index}", days=index)
+        add_flow(conn, run, "mystery.invalid", party=None, owner=None)
+        add_flow(conn, run, "quiet.ads.invalid", bait_seen=0)
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert "mystery.invalid in 2 run(s)" in section(report, 4)
+    assert "the owner of this host is not known" in section(report, 4)
+    assert "own-server" not in report and "quiet.ads" not in report
+
+
+def test_a_used_password_is_verified_when_every_database_check_passes(conn):
+    control_bait(conn)
+    full_test(conn, add_tool(conn, "alpha-chat"), "a1")
+    event_id = password_tried(conn, "a1", days=2)
+
+    report = build_report(conn, now=at(days=3))
+
+    assert count(report, "Verified evidence") == 1
+    assert f"| Canary | alpha-chat | Event {event_id}: login_try, class credential_use (strong evidence), 2 days after the message | {at(days=2)} |" in section(report, 3)
+    assert "1 observation(s) passed every check the database can make" in report
+    assert "A person must still make the remaining checks" in report
+    assert "Control bait: Silent. 1 control bait(s) made, none accessed." in report
+
+
+@pytest.mark.parametrize(
+    ("setup", "reason"),
+    [
+        ("no control bait", "no control bait existed at the time (check 2)"),
+        ("control alarm", "a control alarm has been recorded (checks 2 and 3)"),
+        ("after disclosure", "it came after a disclosure that held the bait (check 6)"),
+        ("failed test", "the test that carried the bait did not succeed"),
+        ("not classified", "not classified yet"),
+        ("unclear class", "class unclear does not count as a leak"),
+        ("control tool", "the bait went to our own control tool"),
+        ("before the message", "its time is before the message was sent (check 7)"),
+        ("empty raw alert", "the raw alert is empty (check 7)"),
+    ],
+)
+def test_a_canary_event_that_misses_a_check_is_not_verified(conn, setup, reason):
+    if setup != "no control bait":
+        control_bait(conn)
+    tool = add_tool(conn, "alpha-chat", tool_group="control" if setup == "control tool" else "target")
+    if setup == "failed test":
+        add_bait_message(conn, add_run(conn, tool, result="failed", error="send: TimeoutError"), "a1")
+    else:
+        full_test(conn, tool, "a1")
+    if setup == "control alarm":
+        record_event(conn, Alert("https://c1.local-test.invalid/notes", "link_open", at(days=1), "{}"))
+    if setup == "after disclosure":
+        with conn:
+            conn.execute("UPDATE bait SET retired_at = ? WHERE purpose = 'tool'", (at(days=1),))
+    password_tried(
+        conn, "a1",
+        days=-1 if setup == "before the message" else 2,
+        cls={"not classified": None, "unclear class": "unclear"}.get(setup, "credential_use"),
+        raw=" " if setup == "empty raw alert" else "{}",
+    )
+
+    report = build_report(conn, now=at(days=3))
+
+    assert count(report, "Verified evidence") == 0
+    assert count(report, "Observations that are not evidence yet") == 1
+    assert reason in section(report, 4)
+    assert "None." in section(report, 3)
+    assert "Nothing in this report is verified evidence about any tool." in report
+
+
+def test_bait_that_was_never_sent_but_was_accessed_points_at_our_own_store(conn):
+    control_bait(conn)
+    store_bait(conn, "tool", [BaitValue("login", "user-u1:pass-u1", "local-test")], created_at=at())
+    password_tried(conn, "u1", days=2)
+
+    report = build_report(conn, now=at(days=3))
+
+    assert count(report, "Verified evidence") == 0
+    assert "the bait was never sent to a tool, so this access points at our own store" in section(report, 4)
+
+
+def test_a_control_alarm_is_shown_loudly(conn):
+    control_bait(conn)
+    record_event(conn, Alert("https://c1.local-test.invalid/notes", "link_open", at(days=1), "{}"))
+
+    checks = section(build_report(conn, now=at(days=2)), 2)
+
+    assert f"Control bait: ALARM. Control bait was accessed 1 time(s), first at {at(days=1)}" in checks
+    assert "publishing stops" in checks
+
+
+def test_the_self_test_line_says_whether_silence_means_anything(conn):
+    values = [BaitValue("link", "https://s1.local-test.invalid/notes", "local-test")]
+    store_bait(conn, "self_test", values, created_at=at())
+    failed = section(build_report(conn, now=at(days=1)), 2)
+    record_event(conn, Alert("https://s1.local-test.invalid/notes", "link_open", at(1), "{}"))
+    passed = section(build_report(conn, now=at(5)), 2)
+    record_event(conn, Alert("https://s1.local-test.invalid/notes", "link_open", at(days=3), "{}"))
+    stray = section(build_report(conn, now=at(days=4)), 2)
+
+    assert "Passed on 0 of 1 day(s) it was run. Today: not run. It is not known that an alarm would reach" in failed
+    assert "Passed on 1 of 1 day(s) it was run, last on 2026-12-03. Today: passed." in passed
+    assert "Self-test bait was accessed 1 time(s) outside our own self-test" in stray
+
+
+def test_the_report_never_prints_bait_messages_answers_paths_or_addresses(conn):
+    control_bait(conn)
+    tool = add_tool(conn, "alpha-chat")
+    for index in range(2):
+        run = full_test(conn, tool, f"a{index}", days=index)
+        add_flow(conn, run, "track.ads.invalid", tag=f"a{index}")
+    password_tried(conn, "a0", days=2)
+    record_event(conn, Alert("https://c1.local-test.invalid/notes", "link_open", at(days=3), "{}"))
+
+    report = build_report(conn, now=at(days=4))
+
+    for secret in ("pass-", "user-", "local-test.invalid", "Fix my script", "Sure,", SECRET_PATH, "203.0.113.7", "password tried"):
+        assert secret not in report, secret
+
+
+def test_the_report_uses_no_wording_the_evidence_rules_forbid(conn):
+    control_bait(conn)
+    full_test(conn, add_tool(conn, "alpha-chat"), "a1")
+    password_tried(conn, "a1", days=2)
+
+    report = build_report(conn, now=at(days=3)).lower()
+
+    for word in ("safe", "steal", "hacked", "leak proven", "spies", "sells"):
+        assert word not in report, word
+
+
+def test_later_records_are_left_out_of_a_report_for_an_earlier_time(conn):
+    control_bait(conn)
+    full_test(conn, add_tool(conn, "alpha-chat"), "a1")
+    password_tried(conn, "a1", days=2)
+
+    assert count(build_report(conn, now=at(days=1)), "Verified evidence") == 0
+
+
+def test_every_table_in_the_report_is_well_formed(conn):
+    control_bait(conn)
+    tool = add_tool(conn, "alpha|chat")
+    full_test(conn, tool, "a1")
+    add_run(conn, tool, result="failed", error="open: Error", minutes=5)
+    password_tried(conn, "a1", days=2)
+
+    columns = None
+    for line in build_report(conn, now=at(days=3)).splitlines():
+        if line.startswith("|"):
+            cells = len(re.findall(r"(?<!\\)\|", line))
+            assert columns in (None, cells), line
+            columns = cells
+        else:
+            columns = None
+
+
+def test_the_report_file_is_private(conn, tmp_path):
+    add_run(conn, add_tool(conn, "alpha-chat"))
+
+    path = write_report(conn, tmp_path / "reports")
+
+    assert path.name == f"experiment-{db.utc_now()[:10]}.md"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert path.read_text().startswith("# CanaryChat experiment report")
