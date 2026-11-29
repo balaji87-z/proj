@@ -19,14 +19,17 @@ from canarychat import canarytokens, db
 from canarychat.adapters.sites import SITES
 from canarychat.canarytokens import (
     AlertError,
+    ControlAlarm,
     SetupError,
     init,
     load,
     read_alert,
     read_private_file,
+    record_alert,
     record_self_test,
     review,
     self_test_note,
+    sending_blockers,
     store,
 )
 from canarychat.classifier import control_status
@@ -673,10 +676,10 @@ def test_the_self_test_command_records_the_saved_email_once_and_prints_nothing_s
     assert canarytokens.main(["self-test", str(alerts / "missing.eml")]) == 1
     assert canarytokens.main(["self-test", save(alerts / "open.eml", alert_now(), mode=0o644)]) == 1
     assert canarytokens.main(["self-test", save(alerts / "unknown.eml", alert_now(index=77))]) == 1
-    assert canarytokens.main(["self-test", save(alerts / "control.eml", alert_now(index=CONTROL))]) == 1
+    assert canarytokens.main(["self-test", save(alerts / "website.eml", alert_now(index=DEEPAI))]) == 1
     assert canarytokens.main(["self-test", save(alerts / "memo.eml", alert_now(memo="cc-test-5"))]) == 1
     refused = capsys.readouterr().out
-    for reason in ("missing.eml does not exist", "chmod 600", "unknown alert", "CONTROL link", "is not the memo of the self-test entry"):
+    for reason in ("missing.eml does not exist", "chmod 600", "unknown alert", "website link", "is not the memo of the self-test entry"):
         assert reason in refused
     assert refused.count("Not recorded: ") == 5
 
@@ -711,3 +714,124 @@ def test_the_self_test_command_says_when_an_alert_came_too_late_to_count(tmp_pat
     output = capsys.readouterr().out
     assert "Recorded as event 1" in output and "It does not count as the self-test" in output
     assert "Make a new self-test link" in output
+
+
+# An alert for the control link: the control alarm, and with it the safety stop.
+
+
+def stops(conn):
+    return [dict(row) for row in conn.execute("SELECT * FROM safety_stop ORDER BY id")]
+
+
+def control_bait_id(conn):
+    return conn.execute("SELECT id FROM bait WHERE purpose = 'control'").fetchone()[0]
+
+
+def test_an_alert_for_the_control_link_is_recorded_as_a_control_alarm_and_as_the_cause_of_the_safety_stop(conn, stored):
+    mail = alert_mail(index=CONTROL, minutes=20)
+    before = sending_blockers(conn, stored)
+
+    done = record_alert(conn, mail, stored, now=at(25))
+    again = record_alert(conn, alert_text(index=CONTROL, minutes=20).encode(), stored, now=at(40))  # the same alert, saved another way
+
+    control = control_bait_id(conn)
+    assert done == ControlAlarm(event_id=1, new=True, stop_id=1, bait_id=control, occurred_at=at(20), read=True)
+    assert again == ControlAlarm(event_id=1, new=False, stop_id=1, bait_id=control, occurred_at=at(20), read=True)
+    assert events(conn) == [("control", "link_open", "control_alarm", at(20))]
+    event = conn.execute("SELECT source_ip, client, learned_at, raw, detail FROM canary_event").fetchone()
+    assert (event["source_ip"], event["client"], event["learned_at"]) == (OUR_IP, BROWSER, at(25))
+    assert event["raw"] == mail.decode() and event["detail"] == "Canarytokens alert email, reminder cc-test-0"
+    # The cause is on record exactly: which bait, which access, when.
+    assert stops(conn) == [dict(
+        id=1, reason="control_alarm", recorded_at=at(25), bait_id=control, canary_event_id=1, run_id=None,
+        capture_flow_id=None, requests=None,
+        detail=f"control bait, which is sent to nobody, was accessed: link_open at {at(20)}",
+    )]
+    assert not control_status(conn).ok
+    assert before == ["the alarm of the self-test link is not recorded, so nothing shows that an alarm would reach us (CANARYTOKENS-SETUP.md step 5)"]
+    blockers = sending_blockers(conn, stored)
+    assert blockers[0] == (
+        f"a control alarm is recorded: the control bait (bait {control}), which is sent to nobody, was accessed at {at(20)} "
+        f"(canary event 1) (safety stop 1, recorded {at(25)}); no bait is sent from this database again"
+    )
+    assert "madeup" not in " ".join(blockers) and OUR_IP not in " ".join(blockers)
+
+
+def test_a_second_access_to_the_control_link_is_a_second_cause(conn, stored):
+    record_alert(conn, alert_mail(index=CONTROL, minutes=20), stored, now=at(25))
+
+    later = record_alert(conn, alert_mail(index=CONTROL, minutes=31, ip="192.0.2.99"), stored, now=at(35))
+
+    assert (later.event_id, later.new, later.stop_id) == (2, True, 2)
+    assert [(stop["canary_event_id"], stop["recorded_at"]) for stop in stops(conn)] == [(1, at(25)), (2, at(35))]
+
+
+@pytest.mark.parametrize("make, read", [
+    (lambda: alert_text(index=CONTROL, memo="some other reminder"), True),
+    (lambda: alert_text(index=CONTROL, memo=""), False),
+    (lambda: alert_text(index=CONTROL, minutes=-24 * 60), True),  # before the link was stored, by the alert's clock
+    (lambda: alert_text(index=CONTROL, minutes=600), True),  # a time that has not come yet
+    (lambda: alert_text(index=CONTROL).replace("Date:", "Day:"), False),
+    (lambda: f"Something opened {link(CONTROL)} today.", False),
+    (lambda: f"an alert that was cut off ... {token(CONTROL)}", False),
+    (lambda: alert_html(index=CONTROL), True),
+], ids=["another reminder", "no reminder", "too early", "too late", "no date", "only the link", "only the token", "web page"])
+def test_nothing_about_an_alert_for_the_control_link_keeps_it_from_stopping_the_sending(conn, stored, make, read):
+    """A self-test alert is refused for each of these. For the control link they change nothing: something has the link."""
+    done = record_alert(conn, make().encode(), entries=(), now=at(30), setup_problem="the setup file cannot be used")
+
+    assert isinstance(done, ControlAlarm) and done.new and done.read == read
+    assert done.occurred_at == (at(30) if not read else done.occurred_at)
+    assert events(conn)[0][:3] == ("control", "link_open", "control_alarm")
+    assert [(stop["reason"], stop["bait_id"], stop["canary_event_id"]) for stop in stops(conn)] == [("control_alarm", control_bait_id(conn), 1)]
+    assert "a control alarm is recorded" in sending_blockers(conn, stored)[0]
+    # The same file again adds nothing, also when its time could not be read.
+    assert not record_alert(conn, make().encode(), entries=(), now=at(50)).new and len(stops(conn)) == 1
+
+
+def test_an_alert_that_names_no_stored_link_is_still_refused_and_stops_nothing(conn, stored):
+    for data in (alert_text(index=77), "nothing that is an alert", alert_text(index=DEEPAI)):
+        with pytest.raises(AlertError):
+            record_alert(conn, data.encode(), stored, now=at(30))
+    with pytest.raises(AlertError, match="the setup file cannot be used"):
+        record_alert(conn, alert_text().encode(), stored, now=at(30), setup_problem="the setup file cannot be used")
+
+    assert events(conn) == [] and stops(conn) == []
+    assert record_alert(conn, alert_text().encode(), stored, now=at(30)).counted  # the self-test goes the same way as before
+
+
+def test_the_alert_command_records_a_control_alarm_loudly_and_prints_nothing_secret(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(canarytokens, "TOKEN_HOSTS", (HOST,))
+    alerts = tmp_path / "data" / "alerts"
+    mail = save(alerts / "control.eml", alert_now(index=CONTROL))
+    setup = write_setup(tmp_path / "data")
+    assert canarytokens.main(["store"]) == 0
+    capsys.readouterr()
+
+    assert canarytokens.main(["alert", mail]) == 1
+    first = capsys.readouterr().out
+    assert canarytokens.main(["self-test", mail]) == 1  # the older name of the command does the same
+    again = capsys.readouterr().out
+    setup.unlink()  # the control alarm needs no setup file
+    assert canarytokens.main(["alert", save(alerts / "cut.txt", f"cut off ... {token(CONTROL)}".encode())]) == 1
+    without_file = capsys.readouterr().out
+
+    assert "CONTROL ALARM. Recorded as event 1: the control link (bait 1) was opened at " in first
+    assert "Safety stop 1 is on record: no bait is sent from this database again, by any command." in first
+    assert "Send and publish nothing" in first
+    assert "CONTROL ALARM. Already recorded as event 1. Nothing was added." in again and "Safety stop 1 is on record" in again
+    assert "CONTROL ALARM. Recorded as event 2: the control link (bait 1) was opened; the alert was recorded at " in without_file
+    assert "Safety stop 2 is on record" in without_file
+    for output in (first, again, without_file):
+        for secret in ("madeup", OUR_IP, "http", "Mozilla"):
+            assert secret not in output
+    connection = db.connect(tmp_path / "data" / "canarychat.sqlite")
+    assert [event[:3] for event in events(connection)] == [("control", "link_open", "control_alarm")] * 2
+    assert [stop["reason"] for stop in stops(connection)] == ["control_alarm"] * 2
+    assert "Control bait: ALARM" in build_report(connection)
+    connection.close()
+    # Storing links after the stop says that nothing can be sent from this database.
+    write_setup(tmp_path / "data")
+    assert canarytokens.main(["store"]) == 0
+    assert "No bait can be sent from this database: a control alarm is recorded" in capsys.readouterr().out

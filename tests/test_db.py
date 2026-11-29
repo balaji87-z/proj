@@ -30,8 +30,14 @@ LINKS = {
     ("disclosure", "finding_id"): "finding",
     ("capture_flow", "owner_check_id"): "owner_check",
     ("owner_check", "replaces_id"): "owner_check",
+    ("safety_stop", "bait_id"): "bait",
+    ("safety_stop", "canary_event_id"): "canary_event",
+    ("safety_stop", "run_id"): "run",
+    ("safety_stop", "capture_flow_id"): "capture_flow",
 }
 V1_SCHEMA = Path(__file__).parent / "schema-v1.sql"
+V2_SCHEMA = Path(__file__).parent / "schema-v2.sql"  # the tables as version 2 of the code made them, kept as they were
+ISOLATION_FAULT = "isolation: bait of another test was in the traffic"
 
 
 @pytest.fixture
@@ -129,7 +135,8 @@ def test_links_are_the_documented_ones(conn):
     assert links == LINKS
 
 
-@pytest.mark.parametrize(("table", "column"), LINKS)
+# The link from a control alarm stop to its event is checked by a rule of its own, in the tests of the safety stop.
+@pytest.mark.parametrize(("table", "column"), [link for link in LINKS if link != ("safety_stop", "canary_event_id")])
 def test_every_link_must_point_to_an_existing_record(conn, table, column):
     tool = add_tool(conn)
     run = add_run(conn, tool)
@@ -139,7 +146,11 @@ def test_every_link_must_point_to_an_existing_record(conn, table, column):
     incident = add_incident(conn, tool)
     finding = add_finding(conn, tool)
     check = add_check(conn)
+    other_bait = add_bait(conn)
+    flow = insert(conn, "capture_flow", run_id=run, time=T, method="GET", host="px.ads.example", path="/", raw_ref="flows/0")
     good = {
+        "safety_stop": dict(reason="isolation_fault", recorded_at=T, run_id=run, bait_id=other_bait, capture_flow_id=flow,
+                            requests=1, detail="bait of another test in one request"),
         "owner_check": dict(site="ads.example", owner="Example Ads Corp", method="manual", source="its legal notice",
                             checked_at=T, replaces_id=check),
         "run": dict(tool_id=tool, started_at=T, adapter="web", adapter_version="1"),
@@ -157,8 +168,11 @@ def test_every_link_must_point_to_an_existing_record(conn, table, column):
                            publish_after="2027-01-05"),
     }[table]
 
+    wrong = good | {column: 999}
+    if (table, column) == ("safety_stop", "run_id"):
+        del wrong["capture_flow_id"]  # a request of another run is refused by a rule of its own
     with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
-        insert(conn, table, **(good | {column: 999}))
+        insert(conn, table, **wrong)
     insert(conn, table, **good)
 
 
@@ -308,7 +322,7 @@ def test_every_time_and_date_field_is_checked(conn):
             if column.endswith("_at") or column in {"time", "first_seen", "last_seen", "publish_after"}:
                 assert f"CHECK ({column} GLOB" in sql, f"{table}.{column}"
                 found += 1
-    assert found == 14
+    assert found == 15
 
 
 def test_utc_text_converts_to_utc_and_sorts_by_time():
@@ -338,6 +352,7 @@ def test_records_are_never_deleted(conn):
     insert(conn, "finding_incident", incident_id=incident, finding_id=finding)
     insert(conn, "disclosure", finding_id=finding, sent_to="maker", sent_at=T, shared="s", publish_after="2027-01-05")
     add_check(conn)
+    insert(conn, "safety_stop", reason="isolation_fault", recorded_at=T, run_id=run, detail="from an older database")
 
     for table in db.TABLES:
         with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
@@ -450,7 +465,7 @@ def test_a_database_from_version_1_is_brought_up_to_date_and_keeps_its_records(t
 
     updated = db.connect(tmp_path / "old.sqlite")
 
-    assert updated.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 2
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 3
     assert shape(updated) == shape(conn)
     assert updated.execute("PRAGMA foreign_key_check").fetchall() == []
     rows = updated.execute("SELECT host_owner, owner_check_id FROM capture_flow ORDER BY id").fetchall()
@@ -482,7 +497,7 @@ def test_every_record_of_a_version_1_database_is_still_there_after_the_update(tm
     insert(old, "finding_incident", incident_id=incident, finding_id=finding)
     insert(old, "disclosure", finding_id=finding, sent_to="maker", sent_at=T, shared="s", publish_after="2027-01-05")
     old.commit()
-    old_tables = [table for table in db.TABLES if table != "owner_check"]
+    old_tables = [table for table in db.TABLES if table not in ("owner_check", "safety_stop")]
     before = {table: [tuple(row) for row in old.execute(f"SELECT * FROM {table}")] for table in old_tables}
     old.close()
     path.chmod(0o600)  # as the code of version 1 made it
@@ -524,7 +539,7 @@ def test_an_update_that_fails_changes_nothing_and_leaves_the_file_usable(tmp_pat
     check.close()
     monkeypatch.undo()
     updated = db.connect(path)
-    assert updated.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == 3
     assert updated.execute("SELECT name FROM tool").fetchone()[0] == "still writable"
     assert updated.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 2
     updated.close()
@@ -553,8 +568,193 @@ def test_the_database_command_creates_a_new_file_and_updates_an_old_one(tmp_path
     for name in ("new.sqlite", "old.sqlite"):
         done = subprocess.run([sys.executable, "-m", "canarychat.db", name], cwd=tmp_path, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
-        assert done.stdout.strip() == f"Database ready at {name} (schema version 2, 13 tables)"
+        assert done.stdout.strip() == f"Database ready at {name} (schema version 3, 14 tables)"
         check = sqlite3.connect(tmp_path / name)
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
         check.close()
 
+
+
+# The safety stop: the record of why no bait is sent from a database any more.
+
+
+def control_alarm(conn, value="https://bait.example/control"):
+    """Control bait and one access to it. Gives the bait and the event."""
+    bait = add_bait(conn, purpose="control")
+    return bait, add_event(conn, add_value(conn, bait, value=value), occurred_at="2026-12-03T10:00:00.000Z")
+
+
+def stops(conn):
+    return [dict(row) for row in conn.execute("SELECT * FROM safety_stop ORDER BY id")]
+
+
+def test_an_access_to_control_bait_is_recorded_as_a_safety_stop_by_the_database_itself(conn):
+    """No code has to remember it: storing the event stores the stop, with the bait and the event that caused it."""
+    tool_bait = add_bait(conn)
+    add_event(conn, add_value(conn, tool_bait, value="https://bait.example/tool"))
+    before = stops(conn)
+
+    bait, event = control_alarm(conn)
+
+    assert before == []  # an access to bait for a tool is no stop
+    assert stops(conn) == [dict(
+        id=1, reason="control_alarm", recorded_at=T, bait_id=bait, canary_event_id=event, run_id=None,
+        capture_flow_id=None, requests=None,
+        detail="control bait, which is sent to nobody, was accessed: link_open at 2026-12-03T10:00:00.000Z",
+    )]
+    add_event(conn, 2, occurred_at="2026-12-03T11:00:00.000Z")
+    assert [stop["canary_event_id"] for stop in stops(conn)] == [event, event + 1]  # each access is on record
+
+
+@pytest.mark.parametrize("cause", ["control_alarm", "isolation_fault"])
+def test_no_message_with_bait_is_stored_once_a_safety_stop_is_on_record(conn, cause):
+    """The message is stored before it is typed, so what the database refuses here is never sent."""
+    run = add_run(conn, add_tool(conn))
+    first, second = add_bait(conn), add_bait(conn)
+    add_message(conn, run, first)
+    if cause == "control_alarm":
+        control_alarm(conn)
+    else:
+        insert(conn, "safety_stop", reason="isolation_fault", recorded_at=T, run_id=run, bait_id=second, requests=1, detail="found")
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError, match="a safety stop is on record, so no bait is sent from this database"):
+        add_message(conn, add_run(conn, 1), second)
+
+    assert conn.execute("SELECT count(*) FROM message").fetchone()[0] == 1
+    # What was sent before stays, and its answer can still be filled in.
+    conn.execute("UPDATE message SET answer = 'an answer that came late' WHERE bait_id = ?", (first,))
+
+
+def test_a_safety_stop_is_never_changed_or_deleted_and_still_stands_when_the_file_is_opened_again(tmp_path):
+    path = tmp_path / "test.sqlite"
+    conn = db.connect(path)
+    run = add_run(conn, add_tool(conn))
+    bait, event = control_alarm(conn)
+    conn.commit()
+
+    for change in ("UPDATE safety_stop SET reason = 'isolation_fault'", "UPDATE safety_stop SET detail = 'nothing happened'"):
+        with pytest.raises(sqlite3.IntegrityError, match="a safety stop is never changed"):
+            conn.execute(change)
+    with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
+        conn.execute("DELETE FROM safety_stop")
+    # The event behind it cannot be taken away either.
+    with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
+        conn.execute("DELETE FROM canary_event")
+    conn.close()
+
+    for _ in range(2):  # opened again, and again
+        reopened = db.connect(path)
+        assert [(stop["reason"], stop["bait_id"], stop["canary_event_id"]) for stop in stops(reopened)] == [("control_alarm", bait, event)]
+        with pytest.raises(sqlite3.IntegrityError, match="a safety stop is on record"):
+            add_message(reopened, run, add_bait(reopened))
+        reopened.rollback()
+        reopened.close()
+
+
+def test_a_safety_stop_names_what_caused_it(conn):
+    tool = add_tool(conn)
+    run, other_run = add_run(conn, tool), add_run(conn, tool)
+    own, other = add_bait(conn), add_bait(conn)
+    add_message(conn, run, own)
+    flow = insert(conn, "capture_flow", run_id=other_run, time=T, method="GET", host="h", path="/", raw_ref="r")
+    bait, event = control_alarm(conn)
+    tool_event = add_event(conn, add_value(conn, other, value="https://bait.example/other"))
+    isolation = dict(reason="isolation_fault", recorded_at=T, run_id=run, bait_id=other, requests=1, detail="found")
+    control = dict(reason="control_alarm", recorded_at=T, bait_id=bait, canary_event_id=event, detail="again")
+
+    for wrong, message in [
+        (isolation | {"bait_id": own}, "names bait that is not the bait of the run"),  # its own bait is no fault
+        (isolation | {"capture_flow_id": flow}, "a request of that run"),  # a request of another run
+        (isolation | {"run_id": None}, "CHECK"),
+        (isolation | {"canary_event_id": event}, "CHECK"),
+        (isolation | {"requests": 0}, "CHECK"),
+        (isolation | {"detail": " "}, "CHECK"),
+        (isolation | {"reason": "other"}, "CHECK"),
+        (control | {"canary_event_id": tool_event}, "needs the access to control bait that caused it"),  # not control bait
+        (control | {"canary_event_id": 999}, "needs the access to control bait that caused it"),
+        (control | {"bait_id": other}, "needs the access to control bait that caused it"),
+        (control | {"canary_event_id": None}, "needs the access to control bait that caused it"),
+        (control | {"run_id": run}, "CHECK|UNIQUE"),
+        (control, "UNIQUE"),  # the database wrote the stop for this access already
+    ]:
+        with pytest.raises(sqlite3.IntegrityError, match=message):
+            insert(conn, "safety_stop", **wrong)
+    insert(conn, "safety_stop", **isolation)
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):  # one record per run and bait
+        insert(conn, "safety_stop", **isolation)
+    assert [stop["reason"] for stop in stops(conn)] == ["control_alarm", "isolation_fault"]
+
+
+def version_2_database(path):
+    """A database as version 2 of the code left it: one bait sent, the control bait opened twice, one run marked for other bait."""
+    old = sqlite3.connect(path)
+    old.executescript(V2_SCHEMA.read_text())
+    tool = add_tool(old)
+    run = add_run(old, tool)
+    add_message(old, run, add_bait(old))
+    control = add_value(old, add_bait(old, purpose="control"), value="https://bait.example/control")
+    add_event(old, control, occurred_at="2026-12-03T10:00:00.000Z", learned_at="2026-12-03T10:05:00.000Z", **{"class": "control_alarm"})
+    add_event(old, control, occurred_at="2026-12-03T11:00:00.000Z", learned_at="2026-12-03T11:05:00.000Z", kind="dns_lookup")
+    add_event(old, add_value(old, add_bait(old, purpose="self_test"), value="https://bait.example/self"), **{"class": "self_test"})
+    marked = insert(old, "run", tool_id=tool, started_at=T, finished_at="2026-12-03T09:20:00.000Z", adapter="web",
+                    adapter_version="1", result="failed", error=f"read: NoAnswer; {ISOLATION_FAULT}")
+    insert(old, "run", tool_id=tool, started_at=T, adapter="web", adapter_version="1", result="failed", error="read: NoAnswer")
+    old.commit()
+    counts = {table: old.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in db.TABLES if table != "safety_stop"}
+    old.close()
+    path.chmod(0o600)
+    return marked, counts
+
+
+def test_a_database_from_version_2_gets_the_safety_stops_its_records_already_call_for(tmp_path, conn):
+    path = tmp_path / "old.sqlite"
+    marked, counts = version_2_database(path)
+
+    updated = db.connect(path)
+
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert shape(updated) == shape(conn)
+    assert updated.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and updated.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert {table: updated.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in counts} == counts
+    found = [(stop["reason"], stop["recorded_at"], stop["bait_id"], stop["canary_event_id"], stop["run_id"]) for stop in stops(updated)]
+    assert found == [
+        ("control_alarm", "2026-12-03T10:05:00.000Z", 2, 1, None),
+        ("control_alarm", "2026-12-03T11:05:00.000Z", 2, 2, None),
+        ("isolation_fault", "2026-12-03T09:20:00.000Z", None, None, marked),
+    ]
+    assert stops(updated)[1]["detail"] == "control bait, which is sent to nobody, was accessed: dns_lookup at 2026-12-03T11:00:00.000Z"
+    assert "which bait and which request was not stored at the time" in stops(updated)[2]["detail"]
+    with pytest.raises(sqlite3.IntegrityError, match="a safety stop is on record"):
+        add_message(updated, 1, add_bait(updated))
+    updated.close()
+    # Opening it again adds nothing.
+    reopened = db.connect(path)
+    assert len(stops(reopened)) == 3
+    reopened.close()
+
+
+def test_a_database_from_version_2_without_such_records_gets_no_safety_stop(tmp_path):
+    path = tmp_path / "old.sqlite"
+    old = sqlite3.connect(path)
+    old.executescript(V2_SCHEMA.read_text())
+    run = add_run(old, add_tool(old))
+    add_message(old, run, add_bait(old))
+    add_event(old, add_value(old, add_bait(old, purpose="self_test")), **{"class": "self_test"})
+    old.commit()
+    old.close()
+
+    updated = db.connect(path)
+
+    assert stops(updated) == []
+    add_message(updated, run, add_bait(updated))  # bait can still be sent
+    updated.close()
+
+
+def test_the_kept_version_2_schema_is_what_the_update_starts_from(tmp_path):
+    """The update of a version 2 database must end in exactly the tables and rules a new database has."""
+    old = sqlite3.connect(tmp_path / "old.sqlite")
+    old.executescript(V2_SCHEMA.read_text())
+    assert old.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert old.execute("SELECT count(*) FROM sqlite_master WHERE name = 'safety_stop'").fetchone()[0] == 0
+    old.close()

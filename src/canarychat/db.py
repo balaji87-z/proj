@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DEFAULT_PATH = Path("data") / "canarychat.sqlite"
 
 TABLES = (
@@ -27,6 +27,7 @@ TABLES = (
     "finding_incident",
     "disclosure",
     "owner_check",
+    "safety_stop",
 )
 
 # The stored form of a time, as utc_text() writes it.
@@ -100,11 +101,115 @@ BEGIN
 END;
 """
 
+# Saved in the error of a run whose traffic held bait that was not its own. The words are fixed: they hold no bait.
+ISOLATION_FAULT = "isolation: bait of another test was in the traffic"
+
+# Why no bait is sent from this database any more. Version 3 added this table and the rules around it.
+_SAFETY_STOP = f"""
+-- One row per cause of the safety stop. While this table holds a row, no message with bait can be stored,
+-- and the message is stored before it is typed, so no bait is sent. A row is never changed or deleted.
+-- control_alarm: bait_id is the control bait and canary_event_id the access to it.
+-- isolation_fault: run_id is the run whose traffic held bait that was not its own, bait_id that bait,
+-- capture_flow_id the first request that held it and requests how many requests did.
+CREATE TABLE safety_stop (
+    id              INTEGER PRIMARY KEY,
+    reason          TEXT NOT NULL CHECK (reason IN ('control_alarm', 'isolation_fault')),
+    recorded_at     TEXT NOT NULL {_utc("recorded_at")},
+    bait_id         INTEGER REFERENCES bait (id),
+    canary_event_id INTEGER UNIQUE REFERENCES canary_event (id),
+    run_id          INTEGER REFERENCES run (id),
+    capture_flow_id INTEGER REFERENCES capture_flow (id),
+    requests        INTEGER CHECK (requests > 0),
+    detail          TEXT NOT NULL CHECK (trim(detail) <> ''),
+    CHECK (
+        (reason = 'control_alarm' AND canary_event_id IS NOT NULL AND bait_id IS NOT NULL
+            AND run_id IS NULL AND capture_flow_id IS NULL AND requests IS NULL)
+        OR (reason = 'isolation_fault' AND run_id IS NOT NULL AND canary_event_id IS NULL)
+    ),
+    UNIQUE (run_id, bait_id)
+) STRICT;
+"""
+
+# What a database of version 2 already holds that is a cause: every access to control bait, and every run
+# that was marked as having other bait in its traffic. Which bait that was, and in which request, was not
+# stored then, so those rows say so.
+_SAFETY_STOP_FROM_OLDER_RECORDS = f"""
+INSERT INTO safety_stop (reason, recorded_at, bait_id, canary_event_id, detail)
+SELECT 'control_alarm', canary_event.learned_at, bait.id, canary_event.id,
+       'control bait, which is sent to nobody, was accessed: ' || canary_event.kind || ' at ' || canary_event.occurred_at
+FROM canary_event
+JOIN bait_value ON bait_value.id = canary_event.bait_value_id
+JOIN bait ON bait.id = bait_value.bait_id
+WHERE bait.purpose = 'control'
+ORDER BY canary_event.id;
+
+INSERT INTO safety_stop (reason, recorded_at, run_id, detail)
+SELECT 'isolation_fault', coalesce(finished_at, started_at), id,
+       'bait of another test was in the traffic of this run; which bait and which request was not stored at the time'
+FROM run
+WHERE instr(error, '{ISOLATION_FAULT}') > 0
+ORDER BY id;
+"""
+
+_SAFETY_STOP_RULES = """
+CREATE INDEX safety_stop_run ON safety_stop (run_id);
+CREATE INDEX safety_stop_bait ON safety_stop (bait_id);
+
+-- Any access to control bait stops the sending, whoever records the access and however.
+CREATE TRIGGER canary_event_on_control_bait_is_a_safety_stop AFTER INSERT ON canary_event
+WHEN (SELECT bait.purpose FROM bait_value JOIN bait ON bait.id = bait_value.bait_id
+      WHERE bait_value.id = NEW.bait_value_id) = 'control'
+BEGIN
+    INSERT INTO safety_stop (reason, recorded_at, bait_id, canary_event_id, detail)
+    VALUES (
+        'control_alarm', NEW.learned_at, (SELECT bait_id FROM bait_value WHERE id = NEW.bait_value_id), NEW.id,
+        'control bait, which is sent to nobody, was accessed: ' || NEW.kind || ' at ' || NEW.occurred_at
+    );
+END;
+
+CREATE TRIGGER safety_stop_control_alarm_is_an_access_to_control_bait BEFORE INSERT ON safety_stop
+WHEN NEW.reason = 'control_alarm' AND NOT EXISTS (
+    SELECT 1 FROM canary_event
+    JOIN bait_value ON bait_value.id = canary_event.bait_value_id
+    JOIN bait ON bait.id = bait_value.bait_id
+    WHERE canary_event.id = NEW.canary_event_id AND bait.id = NEW.bait_id AND bait.purpose = 'control'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'a control alarm stop needs the access to control bait that caused it');
+END;
+
+CREATE TRIGGER safety_stop_isolation_fault_is_other_bait_in_a_request_of_the_run BEFORE INSERT ON safety_stop
+WHEN NEW.reason = 'isolation_fault' AND (
+    EXISTS (SELECT 1 FROM message WHERE run_id = NEW.run_id AND bait_id = NEW.bait_id)
+    OR EXISTS (SELECT 1 FROM capture_flow WHERE id = NEW.capture_flow_id AND run_id <> NEW.run_id)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'an isolation fault stop names bait that is not the bait of the run, and a request of that run');
+END;
+
+CREATE TRIGGER safety_stop_no_update BEFORE UPDATE ON safety_stop
+BEGIN
+    SELECT RAISE(ABORT, 'a safety stop is never changed (DATA-MODEL.md rule 1)');
+END;
+
+CREATE TRIGGER safety_stop_no_delete BEFORE DELETE ON safety_stop
+BEGIN
+    SELECT RAISE(ABORT, 'records are never deleted (DATA-MODEL.md rule 1)');
+END;
+
+CREATE TRIGGER message_no_bait_after_a_safety_stop BEFORE INSERT ON message
+WHEN EXISTS (SELECT 1 FROM safety_stop)
+BEGIN
+    SELECT RAISE(ABORT, 'a safety stop is on record, so no bait is sent from this database');
+END;
+"""
+
 # The steps that bring an older database up to date, by the version they start from.
 _MIGRATIONS = {
     1: _OWNER_CHECK
     + "ALTER TABLE capture_flow ADD COLUMN owner_check_id INTEGER REFERENCES owner_check (id);\n"
     + _OWNER_CHECK_RULES,
+    2: _SAFETY_STOP + _SAFETY_STOP_FROM_OLDER_RECORDS + _SAFETY_STOP_RULES,
 }
 
 _LEVELS = (
@@ -249,7 +354,7 @@ CREATE INDEX incident_event_incident ON incident_event (incident_id);
 CREATE INDEX finding_tool ON finding (tool_id);
 CREATE INDEX finding_incident_finding ON finding_incident (finding_id);
 CREATE INDEX disclosure_finding ON disclosure (finding_id);
-{_OWNER_CHECK}{_OWNER_CHECK_RULES}
+{_OWNER_CHECK}{_OWNER_CHECK_RULES}{_SAFETY_STOP}{_SAFETY_STOP_RULES}
 -- Control bait is sent to nobody and self-test bait is opened by us, so neither is ever in a message.
 CREATE TRIGGER message_bait_is_for_a_tool BEFORE INSERT ON message
 WHEN (SELECT purpose FROM bait WHERE id = NEW.bait_id) <> 'tool'
@@ -264,7 +369,7 @@ BEGIN
 END;
 """
     for table in TABLES
-    if table != "owner_check"
+    if table not in ("owner_check", "safety_stop")
 )
 
 

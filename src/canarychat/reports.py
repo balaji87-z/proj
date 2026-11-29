@@ -19,7 +19,7 @@ from pathlib import Path
 
 from canarychat import db
 from canarychat.capture import site_of
-from canarychat.classifier import control_status, isolation_faults
+from canarychat.classifier import control_status, safety_stops
 from canarychat.owners import current_checks
 from canarychat.receivers import self_test_status
 
@@ -360,7 +360,7 @@ def _contacts(conn, until):
 def _events(conn, until):
     """Accesses to bait that was made for a tool, each with the checks it does not pass."""
     control = control_status(conn, until=until)
-    faults = isolation_faults(conn, until)
+    faults = [stop for stop in safety_stops(conn, until) if stop.reason == "isolation_fault"]
     rows = conn.execute(
         "SELECT event.id, event.occurred_at, event.kind, event.class, event.raw, bait.retired_at, "
         "message.sent_at, run.result, tool.name AS tool, tool.tool_group, "
@@ -456,12 +456,17 @@ def _own_checks(conn, now, until):
             f"{control.control_tool_alarms} time(s). The leak is not in the tools under test."
         )
 
-    faults = isolation_faults(conn, until)
-    if faults:
+    # The stop is the safety stop of the database. A report never uses that word: nobody may read it as a
+    # statement about a tool (EVIDENCE-RULES.md section 7).
+    stops = safety_stops(conn, until)
+    if stops:
         lines.append(
-            f"- Tests kept apart: FAULT. The traffic of run {', '.join(map(str, faults))} held bait that was not "
-            "its own. No bait is sent, and no access to bait is counted as evidence, until the cause is found."
+            f"- Stop on all sending: ON since {min(stop.since for stop in stops)}. No bait is sent from this "
+            f"database again, by any command. {len(stops)} cause(s) on record:"
         )
+        lines += [f"  - Stop {stop.id}, recorded {stop.recorded_at}: {stop.cause}." for stop in stops]
+    else:
+        lines.append("- Stop on all sending: none on record.")
 
     days = [
         row[0]

@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, the setup for the seven hand-made Canarytokens links of the one-day test, and the sending of each website's own link in a message. No link has been made and no bait has been sent yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, the setup for the seven hand-made Canarytokens links of the one-day test, the sending of each website's own link in a message, and a safety stop that ends all sending of bait from a database for good once its control link is opened or another test's bait is found in a run's traffic. No link has been made and no bait has been sent yet.
 
 ## The idea in four lines
 
@@ -71,7 +71,8 @@ uv run python -m canarychat.reports  # writes the private experiment report to d
 uv run python -m canarychat.canarytokens init   # writes the empty private file data/canarytokens.toml (CANARYTOKENS-SETUP.md)
 uv run python -m canarychat.canarytokens check  # says what is missing or wrong in that file; uses no internet
 uv run python -m canarychat.canarytokens store  # stores its seven links as bait; sends nothing
-uv run python -m canarychat.canarytokens self-test FILE  # records the saved alert email of the self-test; refuses any other alert
+uv run python -m canarychat.canarytokens self-test FILE  # records the saved alert email of the self-test
+uv run python -m canarychat.canarytokens alert FILE  # the same for any saved alert; one for the control link is recorded as a control alarm and stops all sending of bait for good
 uv run python -m canarychat.runner --plan  # says which website would get which stored link; contacts nothing
 uv run python -m canarychat.runner --send-bait deepai  # sends that website the message with its own link, once (or: all)
 uv sync --extra telegram        # adds Telethon, needed from version 0.2

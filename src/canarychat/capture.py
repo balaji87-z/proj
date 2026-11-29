@@ -158,10 +158,7 @@ def read_requests(path: Path, search_for: Iterable[str] = (), website: str | Non
             sent = flow.request
             seen, encoding = None, None
             if forms:
-                parts = [sent.url.encode(), bytes(sent.headers), sent.get_content(strict=False) or b""]
-                if flow.websocket:
-                    parts += [message.content for message in flow.websocket.messages if message.from_client]
-                haystack = b"\n".join(parts)
+                haystack = _sent(flow)
                 encoding = next((name for name, form in forms if form in haystack), None)
                 seen = int(encoding is not None)
             requests.append(Request(
@@ -175,6 +172,44 @@ def read_requests(path: Path, search_for: Iterable[str] = (), website: str | Non
                 bait_encoding=encoding,
             ))
     return requests
+
+
+def _sent(flow: http.HTTPFlow) -> bytes:
+    """Everything the browser sent in one request: the address, the headers, the body, its WebSocket messages."""
+    sent = flow.request
+    parts = [sent.url.encode(), bytes(sent.headers), sent.get_content(strict=False) or b""]
+    if flow.websocket:
+        parts += [message.content for message in flow.websocket.messages if message.from_client]
+    return b"\n".join(parts)
+
+
+@dataclass(frozen=True)
+class Found:
+    """One of several groups of texts, found in one request."""
+
+    group: object  # the key of the group, as it was given
+    raw_ref: str  # the request, named as in Request.raw_ref
+    host: str
+    encoding: str
+
+
+def find_texts(path: Path, groups: dict[object, Iterable[str]]) -> list[Found]:
+    """Search a saved file for several groups of texts at once, and say which group was in which request.
+
+    A group is found in a request when any of its texts is, in any of the forms read_requests() knows.
+    """
+    forms = {key: [form for text in texts for form in _forms(text)] for key, texts in groups.items()}
+    found = []
+    with open(path, "rb") as file:
+        for flow in flow_io.FlowReader(file).stream():
+            if not isinstance(flow, http.HTTPFlow):
+                continue
+            haystack = _sent(flow)
+            for key, group in forms.items():
+                encoding = next((name for name, form in group if form in haystack), None)
+                if encoding:
+                    found.append(Found(key, f"{path}#{flow.id}", flow.request.pretty_host, encoding))
+    return found
 
 
 def save_requests(conn: sqlite3.Connection, run_id: int, requests: Iterable[Request]) -> int:

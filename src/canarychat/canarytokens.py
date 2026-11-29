@@ -5,7 +5,8 @@ and one self-test link that we open ourselves. A person makes them on canarytoke
 into data/canarytokens.toml. This module checks that file and stores the links as bait.
 When the person has opened the self-test link, Canarytokens sends an alert email. Saved as a file,
 that email is read here, matched to the stored self-test link by its token, and recorded as the
-self-test alarm. An alert for anything else is refused.
+self-test alarm. An alert for the control link is recorded as a control alarm, and with it the
+safety stop: from then on no bait is sent from this database. An alert for a website link is refused.
 
 Nothing here uses the internet: no link is opened, no website is contacted and no bait is sent.
 No output and no error quotes a link, a token or an address, so what a command prints can be shared.
@@ -14,6 +15,7 @@ No output and no error quotes a link, a token or an address, so what a command p
     uv run python -m canarychat.canarytokens check    # says what is still missing or wrong in it
     uv run python -m canarychat.canarytokens store    # stores the links as bait in the database
     uv run python -m canarychat.canarytokens self-test FILE   # records the saved alert email of the self-test
+    uv run python -m canarychat.canarytokens alert FILE       # the same command: any saved alert email, also one for the control link
 
 The steps for a person are in CANARYTOKENS-SETUP.md.
 """
@@ -37,7 +39,7 @@ from urllib.parse import urlsplit
 from canarychat import db
 from canarychat.adapters.sites import SITES
 from canarychat.bait import BaitValue, store_bait
-from canarychat.classifier import SELF_TEST_WAIT, control_status, isolation_faults
+from canarychat.classifier import SELF_TEST_WAIT, control_status, safety_stops, unrecorded_isolation_faults
 from canarychat.receivers import Alert, record_event, self_test_status
 
 SETUP_PATH = Path("data") / "canarytokens.toml"
@@ -501,9 +503,9 @@ def record_self_test(
         raise AlertError("unknown alert: its token belongs to no Canarytokens link in the database")
     if stored["purpose"] == "control":
         raise AlertError(
-            "this alert is for the CONTROL link, not the self-test link. It was not recorded here. The control "
-            "link is sent to nobody, so keep the email and stop: send and publish nothing "
-            "(EVIDENCE-RULES.md section 4, check 2)"
+            "this alert is for the CONTROL link, not the self-test link, so it was not recorded as a self-test. "
+            "The alert command records it as a control alarm. The control link is sent to nobody, "
+            "so keep the email and stop: send and publish nothing (EVIDENCE-RULES.md section 4, check 2)"
         )
     if stored["purpose"] != "self_test":
         raise AlertError(
@@ -542,6 +544,92 @@ def record_self_test(
     return Recorded(event_id, True, counted, stored["bait_id"], mail.occurred_at, stored["created_at"])
 
 
+@dataclass(frozen=True)
+class ControlAlarm:
+    """An alert for the control link, recorded. With it the safety stop is on record."""
+
+    event_id: int
+    new: bool  # False: this alert was recorded before, and nothing was added
+    stop_id: int  # the safety_stop record that this access caused
+    bait_id: int
+    occurred_at: str
+    read: bool  # False: only the token of the control link was found; the time is when the alert was recorded
+
+
+def _control_link_in(conn: sqlite3.Connection, data: bytes) -> sqlite3.Row | None:
+    """The stored control link whose token is anywhere in an alert, read or not."""
+    texts = [data.decode("utf-8", errors="replace"), *("\n".join(lines) for lines in _bodies(data))]
+    rows = conn.execute(
+        "SELECT bait_value.id, bait_value.value, bait.id AS bait_id, bait.purpose, bait.created_at "
+        "FROM bait_value JOIN bait ON bait.id = bait_value.bait_id "
+        "WHERE bait.purpose = 'control' AND bait_value.kind = 'link' AND bait_value.receiver = ? ORDER BY bait_value.id",
+        (RECEIVER,),
+    )
+    for row in rows:
+        marks = [mark for mark in (row["value"], token_of(row["value"])) if mark]
+        if any(mark in text for mark in marks for text in texts):
+            return row
+    return None
+
+
+def _record_control_alarm(conn: sqlite3.Connection, stored: sqlite3.Row, data: bytes, mail: AlertMail | None, now: str) -> ControlAlarm:
+    """Record an access to the control link. Nothing about the alert can make this be refused:
+    whatever its reminder and its time say, something has the control link, and that ends the sending.
+    """
+    raw = data.decode("utf-8", errors="replace")
+    if mail:
+        same = conn.execute(
+            "SELECT id FROM canary_event WHERE bait_value_id = ? AND occurred_at = ? AND kind = 'link_open' "
+            "AND source_ip IS ? AND client IS ? ORDER BY id",
+            (stored["id"], mail.occurred_at, mail.source_ip, mail.client),
+        ).fetchone()
+        alert = Alert(
+            stored["value"], "link_open", mail.occurred_at, raw, source_ip=mail.source_ip, client=mail.client,
+            detail=f"Canarytokens alert email, reminder {mail.memo}",
+        )
+    else:
+        same = conn.execute(
+            "SELECT id FROM canary_event WHERE bait_value_id = ? AND kind = 'link_open' AND raw = ? ORDER BY id",
+            (stored["id"], raw),
+        ).fetchone()
+        alert = Alert(
+            stored["value"], "link_open", now, raw,
+            detail="Canarytokens alert that could not be read in full; the time is when it was recorded",
+        )
+    event_id = same["id"] if same else record_event(conn, alert, learned_at=now)
+    occurred_at = conn.execute("SELECT occurred_at FROM canary_event WHERE id = ?", (event_id,)).fetchone()[0]
+    # The database writes the stop itself, in the same step as the event (db.py).
+    stop_id = conn.execute("SELECT id FROM safety_stop WHERE canary_event_id = ?", (event_id,)).fetchone()["id"]
+    return ControlAlarm(event_id, same is None, stop_id, stored["bait_id"], occurred_at, mail is not None)
+
+
+def record_alert(
+    conn: sqlite3.Connection, data: bytes, entries: Iterable[Entry], now: str | None = None,
+    setup_problem: str | None = None,
+) -> Recorded | ControlAlarm:
+    """Record a saved alert: the self-test alarm, or an access to the control link.
+
+    An alert for the control link is always recorded, as a control alarm, and the database then holds the
+    safety stop. It needs no setup file, and it is recorded even when only the token of the control link
+    can be found in it. Every other alert goes the way of record_self_test(), with all its checks;
+    setup_problem says why the setup file cannot be used for them, if it cannot.
+    """
+    now = now or db.utc_now()
+    try:
+        mail = read_alert(data)
+    except AlertError:
+        control = _control_link_in(conn, data)
+        if control is None:
+            raise
+        return _record_control_alarm(conn, control, data, None, now)
+    stored = _stored_link(conn, mail.token)
+    if stored is not None and stored["purpose"] == "control":
+        return _record_control_alarm(conn, stored, data, mail, now)
+    if setup_problem:
+        raise AlertError(setup_problem)
+    return record_self_test(conn, data, entries, now)
+
+
 def read_private_file(path: Path, limit: int = ALERT_MAX_BYTES) -> bytes:
     """The content of a saved alert, refused unless it is a plain file of a sane size that only its owner can read."""
     path = Path(path)
@@ -562,22 +650,32 @@ def read_private_file(path: Path, limit: int = ALERT_MAX_BYTES) -> bytes:
         raise AlertError(f"{path} cannot be read") from None
 
 
-def _self_test_command(path: Path) -> int:
+def _alert_command(path: Path) -> int:
     try:
         data = read_private_file(path)
         checked = review()
+        unusable = None
         if _FILE in checked.problems:
-            raise AlertError(f"the setup file {SETUP_PATH} cannot be used: {'; '.join(checked.problems[_FILE])}")
+            unusable = f"the setup file {SETUP_PATH} cannot be used: {'; '.join(checked.problems[_FILE])}"
         if not Path(db.DEFAULT_PATH).exists():
-            raise AlertError("there is no database yet, so no self-test link is stored; run store first")
+            raise AlertError(unusable or "there is no database yet, so no link is stored; run store first")
         conn = db.connect()
         try:
-            done = record_self_test(conn, data, checked.entries)
-            day = self_test_status(conn, day=done.stored_at[:10])
+            done = record_alert(conn, data, checked.entries, setup_problem=unusable)
+            day = self_test_status(conn, day=done.stored_at[:10]) if isinstance(done, Recorded) else None
         finally:
             conn.close()
     except AlertError as refused:
         print(f"Not recorded: {refused}.")
+        return 1
+    if isinstance(done, ControlAlarm):
+        when = f"was opened at {done.occurred_at} (UTC)" if done.read else f"was opened; the alert was recorded at {done.occurred_at} (UTC)"
+        if done.new:
+            print(f"CONTROL ALARM. Recorded as event {done.event_id}: the control link (bait {done.bait_id}) {when}.")
+        else:
+            print(f"CONTROL ALARM. Already recorded as event {done.event_id}. Nothing was added.")
+        print(f"Safety stop {done.stop_id} is on record: no bait is sent from this database again, by any command.")
+        print("Keep the saved email; it is the raw record. Send and publish nothing (EVIDENCE-RULES.md section 4, check 2).")
         return 1
     if not done.new:
         print(f"Already recorded as event {done.event_id}. Nothing was added.")
@@ -626,9 +724,9 @@ def _stored_as(conn: sqlite3.Connection, entry: Entry) -> sqlite3.Row | None:
 def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list[str]:
     """Why no bait may be sent to any website now. An empty list means it may.
 
-    Bait goes out only when all seven links are stored, the control bait has never fired, no run has
-    had other bait in its traffic, and the self-test link has its alarm recorded: without that, nothing
-    shows that an alarm would reach us.
+    Bait goes out only when all seven links are stored, no safety stop is on record (the control bait
+    has never fired and no run has had other bait in its traffic), and the self-test link has its alarm
+    recorded: without that, nothing shows that an alarm would reach us.
     """
     entries = list(entries)
     blockers = []
@@ -656,18 +754,25 @@ def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list
 
 
 def alarm_blockers(conn: sqlite3.Connection) -> list[str]:
-    """What the database alone says against sending any bait: a control alarm, or a run with other bait in its traffic.
+    """What the database alone says against sending any bait: each cause of the safety stop, as it is recorded.
 
-    Neither goes away by itself. Both mean that bait was where it must not be, and a person has to find out how.
+    A cause is an access to the control bait, or bait of another test in the traffic of a run. It is a
+    record in the safety_stop table that is never changed or deleted, so the stop holds in every later
+    command and for good. The database itself refuses a message with bait while such a record exists.
     """
-    blockers = []
-    if not control_status(conn).ok:
+    stops = safety_stops(conn)
+    blockers = [
+        f"{stop.cause} (safety stop {stop.id}, recorded {stop.recorded_at}); no bait is sent from this database again"
+        for stop in stops
+    ]
+    # What follows should never be needed: the database and the runner record a stop with its cause.
+    if not control_status(conn).ok and not any(stop.reason == "control_alarm" for stop in stops):
         blockers.append("a control alarm is recorded, so our own store may have got out; nothing is sent until the cause is found")
-    faults = isolation_faults(conn)
-    if faults:
+    unrecorded = unrecorded_isolation_faults(conn)
+    if unrecorded:
         blockers.append(
-            f"bait of another test was in the traffic of run {', '.join(map(str, faults))}, so the tests are "
-            "not kept apart; nothing is sent until the cause is found"
+            f"bait of another test was in the traffic of run {', '.join(map(str, unrecorded))}, and no record says "
+            "which bait; nothing is sent until the cause is found"
         )
     return blockers
 
@@ -722,14 +827,15 @@ def main(arguments: list[str]) -> int:
             return 1
         print(f"Written: {path}, with no links in it, readable by you only. Next: CANARYTOKENS-SETUP.md.")
         return 0
-    if len(arguments) == 2 and arguments[0] == "self-test":
-        return _self_test_command(Path(arguments[1]))
+    if len(arguments) == 2 and arguments[0] in ("self-test", "alert"):
+        return _alert_command(Path(arguments[1]))
     if arguments not in (["check"], ["store"]):
         print(
             "Usage: python -m canarychat.canarytokens init\n"
             "       python -m canarychat.canarytokens check\n"
             "       python -m canarychat.canarytokens store\n"
-            "       python -m canarychat.canarytokens self-test FILE   (the saved alert email)"
+            "       python -m canarychat.canarytokens self-test FILE   (the saved alert email of the self-test)\n"
+            "       python -m canarychat.canarytokens alert FILE       (any saved alert email; one for the control link too)"
         )
         return 2
 
@@ -747,6 +853,7 @@ def main(arguments: list[str]) -> int:
     try:
         done = store(conn, checked.entries)
         note = self_test_note(conn, done.bait_ids["self_test"])
+        stops = alarm_blockers(conn)
     except SetupError as refused:
         print(f"Not stored: {refused}")
         return 1
@@ -756,6 +863,8 @@ def main(arguments: list[str]) -> int:
     if done.already:
         print(f"Already stored before: {', '.join(done.already)}.")
     print(note)
+    for stop in stops:
+        print(f"No bait can be sent from this database: {stop}.")
     print("Nothing was sent. The control link must never be opened or sent to anyone.")
     return 0
 

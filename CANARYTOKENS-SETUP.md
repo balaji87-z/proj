@@ -10,7 +10,7 @@ Seven links, made by hand on the free Canarytokens service. Each link raises an 
 | Entry in the file | How many | Who gets it | What an alarm means |
 | --- | --- | --- | --- |
 | `tool.<website>` | 5, one per website | One message to that website, later, and nobody else | The message was kept and something opened the link. The evidence rules decide what may be claimed |
-| `control` | 1 | Nobody | Our own file or database got out. Results are not trusted until the cause is found |
+| `control` | 1 | Nobody | Our own file or database got out. Once the alert is recorded, no bait is sent from this database again (section 7) |
 | `self_test` | 1 | Nobody. We open it ourselves, once | Nothing is wrong: it proves that an alarm reaches us |
 
 The five websites are the ones that have an adapter: deepai, toolbaz, aichatting, chatai and iask.
@@ -101,7 +101,14 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
    - No email after 45 minutes: look in the spam folder, then at the management page of the token. Do not go on to send bait: an alarm that does not arrive means real alarms would be lost too.
    - The link was opened too late: the alert is recorded, because something did open the link, but it does not count as the self-test. Make a new self-test link, put it in the file in place of the old one, run `store` again and open it in time.
 
-6. The control link needs nothing from you, ever. If an email with the memo `cc-r1-control` arrives, stop and do not send or publish anything (EVIDENCE-RULES.md section 4, check 2).
+6. The control link needs nothing from you, ever. If an email with the memo `cc-r1-control` arrives, stop and do not send or publish anything (EVIDENCE-RULES.md section 4, check 2). Save the email as in step 5 and record it:
+
+   ```
+   chmod 600 data/alerts/control.eml
+   uv run python -m canarychat.canarytokens alert data/alerts/control.eml
+   ```
+
+   The command records the control alarm, and with it the safety stop (section 7): from then on no command sends bait from this database. It prints `CONTROL ALARM` and the number of the record, and never a link or an address. Nothing about the alert keeps it from being recorded: not another reminder, not a time that looks wrong, not a missing setup file. If the alert cannot be read in full, it is enough that the token of the control link is in the file.
 
 7. Send each website its own link (step 3 of release 1). This is the only step that contacts the five websites, and a link that was sent cannot be taken back. First look at the plan, which contacts nothing:
 
@@ -120,14 +127,14 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
 
    What keeps the links apart:
 
-   - Nothing is sent until all seven links are stored, the self-test alarm is recorded (step 5) and no control alarm exists.
+   - Nothing is sent until all seven links are stored and the self-test alarm is recorded (step 5), and nothing is sent ever again once a safety stop is on record (section 7).
    - A link that was opened before it was sent is not given out: an alarm on it could not be put down to the website. Make a new link for that entry (section 6).
    - A website gets the link of its own entry in the file and no other. The control link and the self-test link are not entries for a website, so they cannot be picked.
    - Before any browser opens, the message is checked: it must hold its own link, and no part of any other stored link. A message with the control link is refused by name, and the database refuses it as well.
    - A link goes into one message only. A second try is refused, by the runner and by the database.
    - A link counts as used from the moment it could have been typed. If the website fails before that (it does not load, shows a bot check, or sends the browser to another site), its link stays unused and can be tried again.
    - The browser does not type once it has left the tested website. It types only into the box of a page that is on the tested website, so a page that moves on at the last moment gets nothing.
-   - After each run, its traffic is searched for every other link. A find is recorded as a fault of the run, also when the run failed for another reason, and it stops the sending: in that command and in every later one, until the cause is found (section 6).
+   - After each run, its traffic is searched for every other link. A find is marked on the run, also when the run failed for another reason, and recorded as a cause of the safety stop: which link it was (by the number of its bait), in which run, in which request and in how many. It stops the sending for good (section 7).
    - A run is complete only if its own link was found in its own traffic. If the message went out and no request shows the link, the runner and the report say so: the traffic then does not show where the message went.
    - Saved traffic is never written over. If the folder already holds a file for a run of the same number, from an earlier database, the new file gets a number after its name.
 
@@ -162,7 +169,7 @@ The self-test command refuses an alert, and records nothing, in these cases:
 | --- | --- |
 | Other users of this computer can read the file | Run the `chmod 600` it prints |
 | Unknown alert | The token in the alert belongs to no link in the database. It is another token's alert, or `store` was not run |
-| This alert is for the CONTROL link | The control link was opened. Keep the email and stop: send and publish nothing (step 6) |
+| CONTROL ALARM (this one is recorded, not refused) | The alert is for the control link. The control alarm and the safety stop are on record. Keep the email and stop: send and publish nothing (step 6, section 7) |
 | This alert is for a website link | Keep the email. Recording such an alert is not built yet |
 | The setup file does not hold this link as its self-test link | The file was changed after `store`. The alert of a replaced link cannot be checked |
 | The reminder is not the memo of the self-test entry | The alert and the file disagree about which link this is. Do not record it |
@@ -176,14 +183,38 @@ The command cannot prove that an email came from Canarytokens. It trusts the sav
 | What happened | What to do |
 | --- | --- |
 | A link was pasted somewhere it must not be | That link is spent. Make a new one with a new memo, such as `cc-r1-tool-1b`, change the entry, and run `check` and `store` again. Write down what happened and when |
-| The control link was opened by mistake | The same: a new control link with a new memo. An alert for the old memo is then explained by your note |
+| The control link was opened by mistake | Its alert must be recorded like any other (step 6), and that stops this database for good: nothing can tell a mistake from a leak afterwards. Write down what happened and when, then start again as section 7 says |
 | A wrong link was stored | Records are never deleted. The old bait stays in the database and is simply never sent |
 | The file was lost | The links are still in the database. A link that was never stored must be made again |
 | The plan says a link was opened before it was sent | That link is spent. Make a new one with a new memo for that entry, and run `check` and `store` again |
-| The runner stopped: bait of another test was in a run's traffic | Send nothing. Keep the saved traffic of that run; it shows which link was there and where it went. The links concerned prove nothing any more. No command clears this: the next step is decided by a person, and starting again means new links and a new database |
+| The runner stopped: bait of another test was in a run's traffic | Send nothing. The cause is on record (section 7). Keep the saved traffic of that run; it shows where the link went. The links concerned prove nothing any more |
 
-## 7. Not built yet
+## 7. The safety stop
 
-- Recording an alert for the control link or for a website link. The self-test command refuses both and says which of the two it is.
-- Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand.
-- A way to record that the cause of a control alarm or of other bait in a run's traffic was found. Until then both stop all sending for good, in that database.
+Two things end the sending of bait from a database, for good:
+
+| Cause | When it is recorded | What the record holds |
+| --- | --- | --- |
+| The control link was opened | When its alert email is recorded (step 6). The database writes the stop in the same step as the alarm | The control bait, the access to it (time, address it came from, the raw email), and when it was recorded |
+| Bait of another test was in the captured traffic of a run | By the runner, right after that run. Also for the check without bait | The run, the bait that was not its own, the first request that held it, how many requests did, the hosts they went to and the form it was found in |
+
+The record is a row in the `safety_stop` table (DATA-MODEL.md). It never holds a link. It is never changed or deleted.
+
+While one such row exists:
+
+- `--plan` and `--send-bait` say `Nothing can be sent:` with the cause, and open no website. This holds in every later command and after the program is started again, because it is read from the database each time.
+- The database itself refuses to store a message with bait. The runner stores the message before it types it, so a message that cannot be stored is never typed, whatever code asks for it.
+- The private report shows the stop and every cause under "Our own checks", and counts no access to bait as evidence after another test's bait was in a run's traffic.
+- Recording the self-test again, or storing links again, changes nothing.
+
+What can still be done in a stopped database: recording alerts, labelling owners, the report, and the check without bait.
+
+Nothing lifts the stop. That is on purpose in release 1: after either cause, the links of this setup prove nothing any more. To go on, keep the old `data` folder as it is, under another name, as the record of what happened, and start again from step 1 with seven new links, new memos and a new database.
+
+A database made before the stop existed gets its records when it is first opened by this version: one for every access to control bait it holds, and one for every run that was marked as having other bait in its traffic. For such a run the record says that the bait and the request were not stored at the time.
+
+## 8. Not built yet
+
+- Recording an alert for a website link. The alert command refuses it and says so.
+- Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand, so a control alarm that nobody records stops nothing.
+- A way to lift the safety stop, for example after a control link that was opened by mistake. See section 7.

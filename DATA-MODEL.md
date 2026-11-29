@@ -23,6 +23,7 @@ One message carries one bait. One bait is a set of several values (a link, a fak
 One value can have many events. Events are grouped into an incident. Incidents support a finding about a tool.
 Control bait and self-test bait have no message, because they are sent to nobody.
 A request whose host has a known owner points to the owner_check that verified it. One check serves many requests.
+A safety_stop record points to what caused it: the canary event on the control bait, or the run, the bait and the request in which bait of another test was found.
 
 ## 2. Records
 
@@ -48,7 +49,7 @@ A request whose host has a known owner points to the owner_check that verified i
 | started_at, finished_at | Times in UTC |
 | adapter, adapter_version | What sent the message |
 | sender_ip | The address the test came from |
-| result, error | sent (an answer came back), failed or blocked, with the error. The error names the step and the kind of error only, never the message text (rule 4). A sent run has an error only when its traffic could not be saved |
+| result, error | sent (an answer came back), failed or blocked, with the error. The error names the step and the kind of error only, never the message text (rule 4). Several things that went wrong are joined with `; `. A sent run has an error only when something is wrong with its traffic: it could not be saved, the capture proxy stopped early, or it held bait of another test (then a safety_stop record says which) |
 
 ### bait
 
@@ -109,6 +110,21 @@ One row per check of who owns a site. A site is the registered name of a host, s
 | source | Where the owner was verified. list: the list and the SHA-256 of the copy that was used. tool_record: which tool record. manual: what the person read, such as the address of the site's legal notice; for a check that takes one back, the reason |
 | checked_at | Time in UTC when the check was recorded |
 | replaces_id | The earlier manual check of the same site that this one corrects or takes back. A check is replaced at most once |
+
+### safety_stop
+
+One row per cause of the safety stop. While this table holds a row, no bait is sent from the database again: not by a later command, and not after the program is started again. Nothing takes a row away.
+
+| Field | Meaning |
+| --- | --- |
+| id | Internal ID |
+| reason | control_alarm: control bait, which is sent to nobody, was accessed. isolation_fault: the traffic of a run held bait that was not the bait of that run |
+| recorded_at | Time in UTC when the cause was recorded |
+| bait_id | The bait that was where it must not be: the control bait, or the other test's bait that was found. Empty only for an isolation fault from before this table existed, when the bait was not stored |
+| canary_event_id | control_alarm: the access to the control bait. It holds the time, the address it came from and the raw alert |
+| run_id | isolation_fault: the run whose traffic held the bait |
+| capture_flow_id, requests | isolation_fault: the first stored request of that run that held the bait, and how many requests held it |
+| detail | The same in words, with the hosts the requests went to and the form the bait was found in. Never a bait value |
 
 ### canary_event
 
@@ -184,10 +200,11 @@ The incidents that support a finding. One incident supports at most one finding.
 ## 4. How the database stores and checks this
 
 - One SQLite file, by default `data/canarychat.sqlite`, readable by its owner only. `uv run python -m canarychat.db` creates it.
-- A database made by an older version of the code is brought up to date when it is opened. Each step only adds tables, fields and rules, and happens completely or not at all; a step that fails leaves the file as it was. The current version is 2: it added owner_check and the link to it.
+- A database made by an older version of the code is brought up to date when it is opened. Each step only adds tables, fields, rules and the records that follow from older ones, and happens completely or not at all; a step that fails leaves the file as it was. Version 2 added owner_check and the link to it. The current version is 3: it added safety_stop, and it writes a safety_stop record for every access to control bait and every run with other bait in its traffic that the older database already held.
 - Times are text such as `2026-12-03T09:15:02.123Z`: always UTC, always milliseconds, so sorting the text sorts by time. Dates are text such as `2026-12-03`.
 - Yes and no fields (bait_seen, control_ok) hold 1 or 0.
-- The database itself refuses: a link to a record that does not exist; a value outside the lists in section 2; a time in another format; a second message for the same bait; a message that carries control or self-test bait; the same bait value twice; deleting any record; an owner on a request without the check that verified it; and changing a check of an owner.
+- The database itself refuses: a link to a record that does not exist; a value outside the lists in section 2; a time in another format; a second message for the same bait; a message that carries control or self-test bait; the same bait value twice; deleting any record; an owner on a request without the check that verified it; changing a check of an owner; changing or deleting a safety stop; and any new message with bait while a safety stop is on record.
+- The database itself writes the safety_stop record when an access to control bait is stored, in the same step, whoever stores it. The runner writes the record for bait of another test in the traffic of a run.
 - Not refused: a check written by hand that replaces itself. No code writes one, and reports read it as owner unknown.
 
 Not decided: how rule 1 applies to fields that are filled in later. Today the database blocks deleting but not changing.

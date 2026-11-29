@@ -643,6 +643,10 @@ def test_a_control_alarm_is_shown_loudly(conn):
 
     assert f"Control bait: ALARM. Control bait was accessed 1 time(s), first at {at(days=1)}" in checks
     assert "publishing stops" in checks
+    # The stop it caused is shown with the access behind it, and a report for an earlier time does not have it.
+    assert f"Stop on all sending: ON since {at(days=1)}." in checks
+    assert f"a control alarm is recorded: the control bait (bait 1), which is sent to nobody, was accessed at {at(days=1)} (canary event 1)." in checks
+    assert "Stop on all sending: none on record." in build_report(conn, now=at(60))
 
 
 def test_a_run_with_bait_of_another_test_in_its_traffic_is_shown_loudly_and_stops_events_from_counting(conn):
@@ -652,16 +656,28 @@ def test_a_run_with_bait_of_another_test_in_its_traffic_is_shown_loudly_and_stop
     event_id = password_tried(conn, "a1", days=2)
     before = build_report(conn, now=at(days=3))
     mixed = add_run(conn, add_tool(conn, "beta-chat"), result="failed", error="read: NoAnswer; isolation: bait of another test was in the traffic", days=1)
+    other = store_bait(conn, "tool", [BaitValue("link", "https://o1.local-test.invalid/notes", "local-test")], created_at=at(days=1))
+    with conn:
+        conn.execute(
+            "INSERT INTO safety_stop (reason, recorded_at, bait_id, run_id, requests, detail) VALUES ('isolation_fault', ?, ?, ?, 2, 'found')",
+            (at(days=1), other, mixed),
+        )
 
     report = build_report(conn, now=at(days=3))
 
-    assert count(before, "Verified evidence") == 1 and "Tests kept apart" not in before
+    assert count(before, "Verified evidence") == 1 and "Stop on all sending: none on record." in section(before, 2)
     assert count(report, "Verified evidence") == 0
-    assert f"Tests kept apart: FAULT. The traffic of run {mixed} held bait that was not its own." in section(report, 2)
+    assert f"Stop on all sending: ON since {at(days=1)}. No bait is sent from this database again, by any command. 1 cause(s) on record:" in section(report, 2)
+    assert (
+        f"  - Stop 1, recorded {at(days=1)}: bait of another test was in the traffic of run {mixed} (beta-chat): "
+        f"bait {other}, which was made for a tool and never sent, in 2 request(s)."
+    ) in section(report, 2)
     assert f"Event {event_id}" in section(report, 4)
     assert "a run had bait of another test in its traffic, so an access may not point at one tool" in section(report, 4)
     # A report for a time before that run does not know of it.
-    assert count(build_report(conn, now=at(60)), "Tests") == 1 and "Tests kept apart" not in build_report(conn, now=at(60))
+    earlier = build_report(conn, now=at(60))
+    assert count(earlier, "Tests") == 1 and "Stop on all sending: none on record." in earlier
+    assert "local-test.invalid" not in report
 
 
 def test_the_self_test_line_says_whether_silence_means_anything(conn):

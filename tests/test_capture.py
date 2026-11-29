@@ -27,7 +27,7 @@ from cryptography.x509.oid import NameOID
 from canarychat import db, runner
 from canarychat.adapters import Adapter
 from canarychat.adapters.web import WebAdapter
-from canarychat.capture import Capture, CaptureError, party_of, read_requests, save_requests, site_of
+from canarychat.capture import Capture, CaptureError, Found, find_texts, party_of, read_requests, save_requests, site_of
 from canarychat.owners import OwnerList, record_owner
 from canarychat.runner import run_test, reference_website
 
@@ -330,6 +330,26 @@ def test_bait_is_found_however_the_browser_encoded_it(capture, site):
         "/nothing": (0, None),
         "/echo": (0, None),
     }
+
+
+def test_several_groups_of_texts_are_searched_for_at_once_and_each_find_names_its_group_and_its_request(capture, site):
+    """How the runner learns which other bait was in a run's traffic, and in which request."""
+    other = "https://b2.local-test.invalid/notes"
+    proxy = capture.start("run-1")
+    through(proxy, f"{site}/first?q={quote(LINK, safe='')}")
+    through(proxy, f"{site.replace('127.0.0.1', 'localhost')}/second", data=json.dumps({"a": LINK, "b": base64.b64encode(other.encode()).decode()}).encode())
+    through(proxy, f"{site}/third", data=b"nothing of ours")
+    path = capture.stop()
+    first, second, _ = read_requests(path)
+
+    found = find_texts(path, {"bait 1": [LINK, "a1.local-test"], "bait 2": [other], "bait 3": ["never-sent.local-test.invalid"]})
+
+    assert found == [
+        Found("bait 1", first.raw_ref, "127.0.0.1", "url"),
+        Found("bait 1", second.raw_ref, "localhost", "plain"),
+        Found("bait 2", second.raw_ref, "localhost", "base64"),
+    ]
+    assert find_texts(path, {}) == []
 
 
 def test_a_browser_run_stores_every_request_with_the_run(conn, capture, site):

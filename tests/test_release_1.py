@@ -109,9 +109,9 @@ def test_the_one_day_test_from_the_empty_file_to_the_report(tmp_path, websites, 
         "Control bait: Silent. 1 control bait(s) made, none accessed.",
         "Receiver self-test: Passed on 1 of 1 day(s) it was run",
         "Bait sent to tools: 5 message(s).",
+        "Stop on all sending: none on record.",
     ):
         assert line in report, line
-    assert "Tests kept apart" not in report
     assert report.count("The bait was seen in traffic from our test browser to localhost (owner unknown) in 1 run(s)") == 5
 
     # Nothing that was printed or reported holds a link, a token or an answer, and everything saved is private.

@@ -563,7 +563,8 @@ def test_other_bait_in_the_traffic_is_recorded_even_when_the_run_failed_and_no_b
     conn = db.connect(tmp_path / "data" / "canarychat.sqlite")
     assert conn.execute("SELECT count(*) FROM run").fetchone()[0] == 1
     report = build_report(conn)
-    assert "Tests kept apart: FAULT. The traffic of run 1 held bait that was not its own." in report
+    assert "Stop on all sending: ON since " in report
+    assert "bait of another test was in the traffic of run 1 (local/deepai): the control bait (bait 1), which is sent to nobody, in 1 request(s)" in report
     assert f"failed | read: NoAnswer; {ISOLATION_FAULT}; its bait counts as used |" in report
     conn.close()
     assert "madeup" not in first + later + report
@@ -582,6 +583,7 @@ def test_bait_in_the_traffic_of_a_check_that_carries_none_stops_the_check(tmp_pa
     leaky.server_close()
     assert f"deepai: sent ({ISOLATION_FAULT})" in output and "STOPPED: bait was in the traffic of a run that carried none." in output
     assert "toolbaz" not in output
+    assert "    Recorded: bait of another test was in the traffic of run 1 (local/deepai): bait 6, which was made for a tool and never sent, in 1 request(s)" in output
     assert runner.main(["--plan"]) == 1 and "Nothing can be sent: bait of another test was in the traffic of run 1" in capsys.readouterr().out
     assert "madeup" not in output
 

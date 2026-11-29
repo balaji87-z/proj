@@ -6,6 +6,8 @@ Picks a tool, asks for bait and a message, calls the adapter and saves everythin
 So far it sends one message through an adapter, captures the traffic and records the run.
 With bait, the message is saved with the run, and a message is refused before anything is opened
 unless it holds its own bait and no other: not another test's, and never the control or self-test bait.
+Other bait in the traffic of a run is recorded as a cause of the safety stop: which bait, in which request.
+From then on no bait is sent from that database, by this command or any later one.
 Run as a program, it checks the website adapters with a harmless question that holds no bait:
 
     uv run python -m canarychat.runner            # every site
@@ -28,8 +30,9 @@ from pathlib import Path
 from canarychat import canarytokens, db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
-from canarychat.capture import Capture, read_requests, save_requests, site_of
-from canarychat.classifier import ISOLATION_FAULT
+from canarychat.capture import Capture, find_texts, read_requests, save_requests, site_of
+from canarychat.classifier import OtherBait, record_isolation_stops
+from canarychat.db import ISOLATION_FAULT
 from canarychat.messages import template_for, write_message
 from canarychat.owners import OwnerList, OwnerListError, label_flows
 
@@ -77,6 +80,14 @@ def _marks(value: str) -> list[str]:
     """The texts that give a bait value away: the value, and for a Canarytokens link also its token alone."""
     token = canarytokens.token_of(value)
     return [value, token] if token else [value]
+
+
+def _other_bait(conn: sqlite3.Connection, bait_id: int | None) -> dict[int, list[str]]:
+    """The marks of every stored bait but this one, by bait ID."""
+    marks: dict[int, list[str]] = {}
+    for row in conn.execute("SELECT bait_id, value FROM bait_value WHERE bait_id IS NOT ? ORDER BY id", (bait_id,)):
+        marks.setdefault(row["bait_id"], []).extend(_marks(row["value"]))
+    return marks
 
 
 def check_bait_message(conn: sqlite3.Connection, bait_id: int | None, message: str) -> tuple[list[str], list[str]]:
@@ -135,11 +146,12 @@ def run_test(
     The message is checked first (check_bait_message); a message that fails is never sent and no run is recorded.
     The message record is written just before the message is given to the adapter, so bait counts as used
     from the moment it could have been typed, and the database refuses a second message for the same bait.
-    The traffic is searched for the message's own bait, and also for all other bait: other bait in it
-    is recorded as a fault of the run, next to whatever else went wrong in it.
+    The traffic is searched for the message's own bait, and also for all other bait. Other bait in it
+    is marked in the error of the run, next to whatever else went wrong in it, and recorded as a cause
+    of the safety stop: which bait it was, in which request and in how many (classifier.SafetyStop).
     A proxy that stopped on its own before the run ended is recorded too: its file may lack requests.
     """
-    own, other = check_bait_message(conn, bait_id, message)
+    own, _ = check_bait_message(conn, bait_id, message)
     search_for = list(search_for) or own
     started_at = db.utc_now()
     today = started_at[:10]
@@ -197,9 +209,12 @@ def run_test(
     if traffic:
         try:
             requests = save_requests(conn, run_id, read_requests(traffic, search_for, reference_website(conn, tool_id)))
-            if other and any(request.bait_seen for request in read_requests(traffic, other)):
+            found = find_texts(traffic, _other_bait(conn, bait_id))
+            if found:
                 # Each test runs in a new browser and its message was checked, so this should never happen.
+                # The mark goes on the run first: it stops the sending even if the record cannot be written.
                 error = _also(error, ISOLATION_FAULT)
+                record_isolation_stops(conn, run_id, [OtherBait(item.group, item.raw_ref, item.host, item.encoding) for item in found])
         except Exception as failure:
             # The result stands: the message did or did not go out. The error says the traffic is missing.
             error = _also(error, f"capture: {type(failure).__name__}")
@@ -254,8 +269,9 @@ def send_bait(
     """Send one website the message that holds its own link. The traffic is always captured.
 
     BaitError, with nothing opened, when the link or the adapter belongs to another website, or while a
-    control alarm or an isolation fault is on record. Whether the setup is complete and the self-test alarm
-    is recorded is for the caller to check first (canarytokens.sending_blockers).
+    safety stop is on record: a control alarm, or other bait in the traffic of a run. The database refuses
+    the message as well. Whether the setup is complete and the self-test alarm is recorded is for the
+    caller to check first (canarytokens.sending_blockers).
     """
     if bait.site != name:
         raise BaitError("this link was made for another website")
@@ -326,7 +342,9 @@ def _bait_command(send: bool, names: list[str]) -> int:
             if outcome.succeeded and not seen_by:
                 print("    The message went out, but the link was not found in the captured traffic, so this run does not show where it went.")
             if outcome.isolation_fault:
-                print("STOPPED: bait of another test was in this run's traffic. Nothing more is sent until the cause is found.")
+                print("STOPPED: bait of another test was in this run's traffic. No bait is sent from this database again.")
+                for stop in canarytokens.alarm_blockers(conn):
+                    print(f"    Recorded: {stop}.")
                 return 1
         return 1 if not_succeeded else 0
     finally:
@@ -365,7 +383,9 @@ def main(names: list[str]) -> int:
             print(f"{name}: {outcome.result} ({outcome.error})")
         if outcome.isolation_fault:
             # The question holds no bait, so bait in its traffic came from somewhere it must never be.
-            print("STOPPED: bait was in the traffic of a run that carried none. No bait is sent until the cause is found.")
+            print("STOPPED: bait was in the traffic of a run that carried none. No bait is sent from this database again.")
+            for stop in canarytokens.alarm_blockers(conn):
+                print(f"    Recorded: {stop}.")
             conn.close()
             return 1
         if outcome.requests is not None:
