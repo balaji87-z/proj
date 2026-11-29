@@ -64,7 +64,7 @@ What this check does not show:
 
 Dropped earlier: aichatonline.org, free.chatgpt.org.uk and chat.lmsys.org gave no answer on 2026-11-28. arena.ai publishes prompts by design, so it is not a fair target.
 
-Tools that promise privacy (23, 24) would be useful targets, because a promise can be tested. Neither could be tested by the automated browser.
+Tools that promise privacy (23, 24) would be useful targets, because a promise can be tested. Neither could be tested by the automated browser. Three tools in the second list that promise privacy can be tested (35, 42, 44).
 
 ### Second list, added 2026-11-29
 
@@ -113,7 +113,7 @@ The limits stated for the first list apply to the second as well. In addition:
 - The 5 "Not settled" sites and the 7 "No answer" sites across both lists were not judged. They need one visit by a person.
 - Not checked yet for the second list: who runs each site, how many people use it, and which model is behind it. Rule 4 in section 1 (real users) is therefore not confirmed for these sites.
 - Three sites state a daily limit: 10 messages (34), 15 uses (66) and 5 questions (69). The robot user must stay under each site's own limit, which for site 69 is below the plan's 10 a day.
-- Eight of the 27 are AI search or homework tools, not plain chat. They take the same kind of message.
+- Ten of the 27 are not plain chat: 6 AI search tools (18, 19, 44, 45, 54, 62), 3 homework helpers (74, 75, 76) and 1 document chat (20). They take the same kind of message.
 
 ## 3. Telegram AI bots
 

@@ -25,7 +25,7 @@ A lawyer must check sections 3 and 4 before any tool is named in public.
 | Publishing findings after the waiting period | Publishing stolen data, or any other user's data seen by accident |
 | Creating a Telegram account for the project under the owner's real phone number | Creating accounts with false identities |
 
-Limits: at most 10 messages per tool per day. A tool that blocks the test (login, CAPTCHA, payment or a bot block) is marked "Not testable" and left alone.
+Limits: at most 10 messages per tool per day, and fewer where a tool states a lower limit. A tool that blocks the test (login, CAPTCHA, payment or a bot block) is marked "Not testable" and left alone.
 Whether to also skip tools whose terms forbid automated use is an open legal question (section 4).
 Whether a browser extension that needs an account may be tested with one project account under the owner's real details is PRD open decision 9. Signing up means accepting the tool's terms by an explicit step, which makes the terms-of-service question in section 4 sharper.
 

@@ -74,7 +74,7 @@ Priority: M = must have for version 1.0, S = should have, L = later.
 | R3 | Test AI browser extensions inside an isolated browser: bait typed on a stand-in page, and in the extension's own chat where that can be used | M |
 | R4 | Test Android AI apps on an emulator | L |
 | R5 | Messages look like real user messages and differ each time (written by an AI model) | S |
-| R6 | Low volume: at most 10 messages per tool per day; no CAPTCHA bypass; no fake accounts | M |
+| R6 | Low volume: at most 10 messages per tool per day, and fewer where a tool states a lower limit; no CAPTCHA bypass; no fake accounts | M |
 | R7 | Adding a new tool needs only a small adapter, not changes to the core | M |
 | R8 | A broken adapter is detected and reported, and does not stop other tools | M |
 
@@ -86,7 +86,7 @@ Priority: M = must have for version 1.0, S = should have, L = later.
 | W2 | Run the fake servers that the bait points to (web, login page; SSH and others later) and log every access | M |
 | W3 | Receive AWS key alerts and link them to the bait | M |
 | W4 | Match every alarm to one tool, one message, one time; store IP address, network, country, client and timing | M |
-| W5 | Give every access a class: a fetch by the platform, an expected fetch (the tool opens the link while answering), an unclear access, a delayed access, or any use of a password or key | M |
+| W5 | Give every access a class: a fetch by the platform, an expected fetch (the tool opens the link while answering), an unclear access, a delayed access, or any use of a password or key. Events after a disclosure, control alarms and self-tests have classes of their own; all eight are in EVIDENCE-RULES.md section 2 | M |
 | W6 | Notify the owner within 15 minutes of an alarm | S |
 | W7 | For Telegram, include a control bot we own, to rule out a leak in Telegram itself | M |
 | W8 | Run a daily self-test: bait that we open ourselves must show up as an alarm | M |
@@ -177,7 +177,7 @@ The tasks of each release are in ROADMAP.md.
 | --- | --- | --- |
 | No bait is used for weeks | No "Leak proven" result | Traffic capture gives results from day one; run for months |
 | Sites change and adapters break | Fewer tools tested | Small adapters, automatic breakage report (R8) |
-| Wrong accusation | Harm to an honest tool, legal risk | One bait per tool, control bait, expected-fetch rule (W5), maker told first |
+| Wrong accusation | Harm to an honest tool, legal risk | Each bait goes to one tool only (B2), control bait, expected-fetch rule (W5), maker told first |
 | Tools detect the robot | Tool behaves differently | Low volume, realistic messages |
 | Thieves recognise free Canarytokens AWS keys without using them (RESEARCH.md section 3) | Leaks are missed; a silent AWS key means little | The fake login cannot be checked without trying it; own AWS keys later |
 | An extension's own chat needs an account or payment | Only the stand-in page test is possible for it | Open decision 9; the stand-in page test needs no account |

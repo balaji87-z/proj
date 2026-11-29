@@ -42,7 +42,7 @@ Last updated 2026-11-29. This is about threats to the project itself: what could
 
 ## 4. Checks that run all the time
 
-1. Control bait: created daily, sent to nobody. Any event on it stops all publishing until explained.
+1. Control bait: created daily, sent to nobody. Any event on it stops all publishing. The cause must be found, and results that rest on bait made before the alarm are no longer trusted (PRD B4).
 2. Own control bot on Telegram: receives bait like any other bot.
 3. Receiver self-test: once a day we open self-test bait ourselves, and the alarm must appear in the database. Control bait is never used for this.
 4. Adapter health: a run that fails three days in a row is flagged.

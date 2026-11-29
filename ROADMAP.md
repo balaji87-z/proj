@@ -20,7 +20,7 @@ Status: partly done.
 | Check each candidate extension: does its own chat work without an account? | Not done |
 | Decisions in PRD section 14 (nine) | Waiting for the owner |
 
-Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 7 confirmed.
+Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 27 confirmed.
 Check before release 2: 20 websites confirmed, 20 bots listed, and the nine PRD decisions made. The website part passed on 2026-11-29: 27 confirmed.
 
 ## Release 1: one-day test
@@ -73,7 +73,7 @@ Check: 50 summaries compared by hand with the evidence, none wrong.
 ## Release 5: version 1.0 (public)
 
 1. Evidence report template and disclosure process.
-2. Leak board and block list, built from published findings only.
+2. Leak board and block list, built from published findings and from test counts up to the board date (EVIDENCE-RULES.md section 3).
 3. Open data export.
 4. Lawyer check done (ETHICS-AND-LEGAL.md section 5).
 5. The other documents: disclosure policy, test plan, runbook, security, contributing, licence, changelog.

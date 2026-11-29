@@ -94,6 +94,7 @@ A canary shows that a message leaked. It does not show where. A message can pass
 | Shares prompts | "X's page sends the full message to Z." | "X sells your data" |
 | No alarm so far | "120 tests from 1 Dec to 31 Jan, no alarm." | "X is safe" |
 | Result pending | "Result pending." | Any hint about what was found |
+| Not testable | "We could not test X: it asks for a login." | "X hides from testing" |
 
 ## 8. Changing a result
 
