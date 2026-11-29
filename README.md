@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. The Python package is an empty skeleton; nothing works yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database. No tool has been tested yet.
 
 ## The idea in four lines
 
@@ -59,6 +59,7 @@ Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
 uv sync                         # Python 3.12, Playwright, mitmproxy, pytest
 uv run playwright install chromium
 uv run pytest
+uv run python -m canarychat.db  # creates data/canarychat.sqlite
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
 

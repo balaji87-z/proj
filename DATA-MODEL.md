@@ -1,18 +1,23 @@
 # Data model
 
-Last updated 2026-11-29. This lists what is stored and how the records link. Field names are proposals.
+Last updated 2026-11-29. This lists what is stored and how the records link.
+The tables are created by `src/canarychat/db.py`. A test compares every field named in section 2 with the real tables, so this file and the code cannot drift apart.
 
 ## 1. How records link
 
 ```
 tool 1---* run 1---* message 1---1 bait 1---* bait_value 1---* canary_event
+            1                                                    *
             |                                                    |
-            *                                                    *
+            *                                                    1
        capture_flow                                          incident *---1 finding 1---* disclosure
 ```
 
+Read `1---*` as "one to many": one tool has many runs, and many events belong to one incident.
+
 One message carries one bait. One bait is a set of several values (a link, a fake login, a fake AWS key, and a DNS name where possible).
 One value can have many events. Events are grouped into an incident. Incidents support a finding about a tool.
+Control bait and self-test bait have no message, because they are sent to nobody.
 
 ## 2. Records
 
@@ -26,8 +31,8 @@ One value can have many events. Events are grouped into an incident. Incidents s
 | operator | Who runs it, if known |
 | users, users_source | User count and where the number came from |
 | needs_login | Yes, no or unknown |
-| group | target, comparison or control |
-| status | candidate, active, not_testable or dropped, with a reason |
+| tool_group | target, comparison or control |
+| status, status_reason | candidate, active, not_testable or dropped, with a reason |
 | added_at | Date |
 
 ### run
@@ -38,7 +43,7 @@ One value can have many events. Events are grouped into an incident. Incidents s
 | started_at, finished_at | Times in UTC |
 | adapter, adapter_version | What sent the message |
 | sender_ip | The address the test came from |
-| result | sent, failed or blocked, with the error |
+| result, error | sent, failed or blocked, with the error |
 
 ### bait
 
@@ -59,14 +64,14 @@ One fake secret inside a bait.
 | --- | --- |
 | id, bait_id | Links |
 | kind | link, login, aws_key or dns |
-| value | The secret itself |
+| value | The secret itself. No two records hold the same value |
 | receiver | Which receiver waits for it |
 
 ### message
 
 | Field | Meaning |
 | --- | --- |
-| id, run_id, bait_id | Links |
+| id, run_id, bait_id | Links. A bait can be in one message only, and only if its purpose is tool |
 | template | The text the AI model wrote, with placeholders |
 | text_sent | The final text with bait |
 | answer | What the tool replied |
@@ -81,7 +86,7 @@ One row per network request seen during a run.
 | id, run_id | Links |
 | time, method, host, path | The request |
 | host_owner, party | Owner of the domain; first or third party |
-| bait_seen | Whether the bait appears in the request, and in which encoding |
+| bait_seen, bait_encoding | Whether the bait appears in the request, and in which encoding |
 | raw_ref | Pointer to the full saved request |
 
 ### canary_event
@@ -91,32 +96,47 @@ One row per access to a bait value.
 | Field | Meaning |
 | --- | --- |
 | id, bait_value_id | Links |
-| time | When it happened, and when we learned of it |
+| occurred_at, learned_at | When it happened, and when we learned of it |
 | kind | link_open, dns_lookup, login_try or aws_call |
 | source_ip, network, country | Where it came from |
 | client | Browser or program name as reported |
 | detail | For example the AWS action tried, or the user name typed |
 | class | platform_fetch, expected_fetch, unclear, delayed_access, credential_use, after_disclosure, control_alarm or self_test (defined in EVIDENCE-RULES.md section 2) |
+| raw | The alert exactly as the receiver sent it (rule 2) |
 
 ### incident
 
 | Field | Meaning |
 | --- | --- |
 | id, tool_id | Links |
-| events | The events it groups |
-| level | Result level from EVIDENCE-RULES.md |
+| level | Result level from EVIDENCE-RULES.md section 3: leak_proven, prompts_retained, shares_prompts, no_alarm_so_far, result_pending or not_testable |
 | summary | Plain-language summary |
 | control_ok | Whether control bait was silent at the time |
+
+### incident_event
+
+The events an incident groups. One event belongs to at most one incident.
+
+| Field | Meaning |
+| --- | --- |
+| canary_event_id, incident_id | Links |
 
 ### finding
 
 | Field | Meaning |
 | --- | --- |
 | id, tool_id, level | What is claimed about the tool |
-| incidents | The incidents that support it |
 | first_seen, last_seen | Dates |
 | tests_total | How many tests the claim rests on |
 | state | draft, disclosed, published, fixed or withdrawn |
+
+### finding_incident
+
+The incidents that support a finding. One incident supports at most one finding.
+
+| Field | Meaning |
+| --- | --- |
+| incident_id, finding_id | Links |
 
 ### disclosure
 
@@ -140,7 +160,21 @@ One row per access to a bait value.
 8. Attacker IP addresses are stored in full as evidence and shown partly masked in public.
 9. A hash of each day's records is stored in a separate place, so later changes can be detected.
 
-## 4. Sizes to expect
+## 4. How the database stores and checks this
+
+- One SQLite file, by default `data/canarychat.sqlite`, readable by its owner only. `uv run python -m canarychat.db` creates it.
+- Times are text such as `2026-12-03T09:15:02.123Z`: always UTC, always milliseconds, so sorting the text sorts by time. Dates are text such as `2026-12-03`.
+- Yes and no fields (bait_seen, control_ok) hold 1 or 0.
+- The database itself refuses: a link to a record that does not exist; a value outside the lists in section 2; a time in another format; a second message for the same bait; a message that carries control or self-test bait; the same bait value twice; and deleting any record.
+
+Not decided: how rule 1 applies to fields that are filled in later. Today the database blocks deleting but not changing.
+Some fields are empty when the record is written (run.finished_at, message.answer, bait.retired_at, canary_event.class, disclosure.reply), and tool.status and finding.state change over time.
+Rule 9 hashes each day's records, so a later change to an old record would also change that day's hash.
+The choices are: allow an empty field to be filled once, or store every later fact as a new record. Corrections also need a field that points to the old record; none exists yet.
+
+Not covered yet: a "Shares prompts" finding rests on capture_flow records, but an incident links only to canary events.
+
+## 5. Sizes to expect
 
 At 50 tools and up to 10 messages each per day: at most 500 messages a day, with 3 or 4 bait values each.
 Saved traffic is the large part. The UC Davis study needed about 700 MB per extension for a full session, so traffic is kept only for the minutes around each message.

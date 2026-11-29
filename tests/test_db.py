@@ -1,0 +1,353 @@
+import re
+import sqlite3
+import stat
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from canarychat import db
+
+DATA_MODEL = Path(__file__).parent.parent / "DATA-MODEL.md"
+T = "2026-12-03T09:15:02.123Z"
+
+# child table, child column -> parent table, as drawn in DATA-MODEL.md section 1
+LINKS = {
+    ("run", "tool_id"): "tool",
+    ("message", "run_id"): "run",
+    ("message", "bait_id"): "bait",
+    ("bait_value", "bait_id"): "bait",
+    ("capture_flow", "run_id"): "run",
+    ("canary_event", "bait_value_id"): "bait_value",
+    ("incident", "tool_id"): "tool",
+    ("incident_event", "canary_event_id"): "canary_event",
+    ("incident_event", "incident_id"): "incident",
+    ("finding", "tool_id"): "tool",
+    ("finding_incident", "incident_id"): "incident",
+    ("finding_incident", "finding_id"): "finding",
+    ("disclosure", "finding_id"): "finding",
+}
+
+
+@pytest.fixture
+def conn(tmp_path):
+    connection = db.connect(tmp_path / "store" / "test.sqlite")
+    yield connection
+    connection.close()
+
+
+def insert(conn, table, **fields):
+    columns = ", ".join(fields)
+    marks = ", ".join("?" for _ in fields)
+    return conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", tuple(fields.values())).lastrowid
+
+
+def add_tool(conn, **fields):
+    values = dict(
+        name="ExampleChat", type="website", address="https://chat.example", tool_group="target",
+        status="active", added_at="2026-12-01",
+    )
+    return insert(conn, "tool", **(values | fields))
+
+
+def add_run(conn, tool_id):
+    return insert(conn, "run", tool_id=tool_id, started_at=T, adapter="web", adapter_version="1")
+
+
+def add_bait(conn, purpose="tool"):
+    return insert(conn, "bait", purpose=purpose, created_at=T)
+
+
+def add_message(conn, run_id, bait_id):
+    return insert(
+        conn, "message", run_id=run_id, bait_id=bait_id,
+        template="Server: {LINK}", text_sent="Server: https://bait.example/a1", sent_at=T,
+    )
+
+
+def add_value(conn, bait_id, value="https://bait.example/a1", kind="link"):
+    return insert(conn, "bait_value", bait_id=bait_id, kind=kind, value=value, receiver="canarytokens")
+
+
+def add_event(conn, bait_value_id, **fields):
+    values = dict(bait_value_id=bait_value_id, occurred_at=T, learned_at=T, kind="link_open", raw="{}")
+    return insert(conn, "canary_event", **(values | fields))
+
+
+def add_incident(conn, tool_id):
+    return insert(conn, "incident", tool_id=tool_id, level="leak_proven", control_ok=1)
+
+
+def add_finding(conn, tool_id, **fields):
+    values = dict(
+        tool_id=tool_id, level="leak_proven", first_seen="2026-12-05", last_seen="2026-12-05",
+        tests_total=40, state="draft",
+    )
+    return insert(conn, "finding", **(values | fields))
+
+
+def documented_fields():
+    """Table name -> field names, read from the tables in DATA-MODEL.md section 2."""
+    records = DATA_MODEL.read_text().split("## 2. Records")[1].split("\n## ")[0]
+    fields = {}
+    for section in records.split("\n### ")[1:]:
+        name, _, body = section.partition("\n")
+        rows = re.findall(r"^\| ([a-z_, ]+) \|", body, flags=re.MULTILINE)
+        fields[name.strip()] = {field for row in rows for field in row.split(", ")}
+    return fields
+
+
+def columns(conn, table):
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def test_tables_and_fields_are_the_documented_ones(conn):
+    documented = documented_fields()
+    tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+    assert tables == set(documented) == set(db.TABLES)
+    for table in db.TABLES:
+        assert columns(conn, table) == documented[table], table
+
+
+def test_links_are_the_documented_ones(conn):
+    links = {
+        (table, row["from"]): row["table"]
+        for table in db.TABLES
+        for row in conn.execute(f"PRAGMA foreign_key_list({table})")
+    }
+    assert links == LINKS
+
+
+@pytest.mark.parametrize(("table", "column"), LINKS)
+def test_every_link_must_point_to_an_existing_record(conn, table, column):
+    tool = add_tool(conn)
+    run = add_run(conn, tool)
+    bait = add_bait(conn)
+    value = add_value(conn, bait)
+    event = add_event(conn, value)
+    incident = add_incident(conn, tool)
+    finding = add_finding(conn, tool)
+    good = {
+        "run": dict(tool_id=tool, started_at=T, adapter="web", adapter_version="1"),
+        "message": dict(run_id=run, bait_id=bait, template="t", text_sent="t", sent_at=T),
+        "bait_value": dict(bait_id=bait, kind="dns", value="a1.bait.example", receiver="canarytokens"),
+        "capture_flow": dict(run_id=run, time=T, method="POST", host="chat.example", path="/api", raw_ref="flows/1"),
+        "canary_event": dict(bait_value_id=value, occurred_at=T, learned_at=T, kind="link_open", raw="{}"),
+        "incident": dict(tool_id=tool, control_ok=1),
+        "incident_event": dict(canary_event_id=event, incident_id=incident),
+        "finding": dict(tool_id=tool, level="leak_proven", first_seen="2026-12-05", last_seen="2026-12-05",
+                        tests_total=1, state="draft"),
+        "finding_incident": dict(incident_id=incident, finding_id=finding),
+        "disclosure": dict(finding_id=finding, sent_to="maker", sent_at=T, shared="first 4 characters",
+                           publish_after="2027-01-05"),
+    }[table]
+
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+        insert(conn, table, **(good | {column: 999}))
+    insert(conn, table, **good)
+
+
+def test_an_event_is_traced_to_one_bait_one_message_and_one_tool(conn):
+    tool = add_tool(conn)
+    other_tool = add_tool(conn, name="OtherChat", address="https://other.example")
+    for index, tool_id in enumerate([tool, other_tool]):
+        bait = add_bait(conn)
+        add_message(conn, add_run(conn, tool_id), bait)
+        add_value(conn, bait, value=f"https://bait.example/{index}")
+        add_value(conn, bait, value=f"user{index}:pass{index}", kind="login")
+    login = conn.execute("SELECT id FROM bait_value WHERE value = 'user0:pass0'").fetchone()["id"]
+    event = add_event(conn, login, kind="login_try")
+
+    rows = conn.execute(
+        """
+        SELECT tool.name FROM canary_event
+        JOIN bait_value ON bait_value.id = canary_event.bait_value_id
+        JOIN message ON message.bait_id = bait_value.bait_id
+        JOIN run ON run.id = message.run_id
+        JOIN tool ON tool.id = run.tool_id
+        WHERE canary_event.id = ?
+        """,
+        (event,),
+    ).fetchall()
+
+    assert [row["name"] for row in rows] == ["ExampleChat"]
+
+
+def test_a_bait_is_used_for_one_message_only(conn):
+    tool = add_tool(conn)
+    bait = add_bait(conn)
+    add_message(conn, add_run(conn, tool), bait)
+
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        add_message(conn, add_run(conn, tool), bait)
+
+
+@pytest.mark.parametrize("purpose", ["control", "self_test"])
+def test_control_and_self_test_bait_is_never_in_a_message(conn, purpose):
+    run = add_run(conn, add_tool(conn))
+
+    with pytest.raises(sqlite3.IntegrityError, match="purpose tool"):
+        add_message(conn, run, add_bait(conn, purpose))
+
+
+def test_a_bait_value_exists_once(conn):
+    add_value(conn, add_bait(conn))
+
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        add_value(conn, add_bait(conn))
+
+
+def test_a_bait_holds_several_values_and_a_value_several_events(conn):
+    bait = add_bait(conn)
+    link = add_value(conn, bait)
+    add_value(conn, bait, value="user:pass", kind="login")
+    add_event(conn, link)
+    add_event(conn, link)
+
+    assert conn.execute("SELECT count(*) FROM bait_value WHERE bait_id = ?", (bait,)).fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM canary_event WHERE bait_value_id = ?", (link,)).fetchone()[0] == 2
+
+
+def test_an_event_belongs_to_one_incident_and_an_incident_to_one_finding(conn):
+    tool = add_tool(conn)
+    value = add_value(conn, add_bait(conn))
+    first_event, second_event = add_event(conn, value), add_event(conn, value)
+    incident, other_incident = add_incident(conn, tool), add_incident(conn, tool)
+    finding, other_finding = add_finding(conn, tool), add_finding(conn, tool)
+
+    insert(conn, "incident_event", canary_event_id=first_event, incident_id=incident)
+    insert(conn, "incident_event", canary_event_id=second_event, incident_id=incident)
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        insert(conn, "incident_event", canary_event_id=first_event, incident_id=other_incident)
+
+    insert(conn, "finding_incident", incident_id=incident, finding_id=finding)
+    insert(conn, "finding_incident", incident_id=other_incident, finding_id=finding)
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        insert(conn, "finding_incident", incident_id=incident, finding_id=other_finding)
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "allowed"),
+    [
+        ("tool", "type", ["website", "telegram_bot", "extension", "android_app"]),
+        ("tool", "needs_login", ["yes", "no", "unknown"]),
+        ("tool", "tool_group", ["target", "comparison", "control"]),
+        ("tool", "status", ["candidate", "active", "not_testable", "dropped"]),
+        ("run", "result", ["sent", "failed", "blocked"]),
+        ("bait", "purpose", ["tool", "control", "self_test"]),
+        ("bait_value", "kind", ["link", "login", "aws_key", "dns"]),
+        ("capture_flow", "party", ["first", "third"]),
+        ("canary_event", "kind", ["link_open", "dns_lookup", "login_try", "aws_call"]),
+        ("canary_event", "class", ["platform_fetch", "expected_fetch", "unclear", "delayed_access",
+                                   "credential_use", "after_disclosure", "control_alarm", "self_test"]),
+        ("incident", "level", ["leak_proven", "prompts_retained", "shares_prompts", "no_alarm_so_far",
+                               "result_pending", "not_testable"]),
+        ("finding", "level", ["leak_proven", "prompts_retained", "shares_prompts", "no_alarm_so_far",
+                              "result_pending", "not_testable"]),
+        ("finding", "state", ["draft", "disclosed", "published", "fixed", "withdrawn"]),
+    ],
+)
+def test_listed_values_are_the_only_ones_accepted(conn, table, column, allowed):
+    tool = add_tool(conn)
+    run = add_run(conn, tool)
+    value = add_value(conn, add_bait(conn), value="seed")
+    rows = {
+        "tool": dict(name="n", type="website", address="a", tool_group="target", status="active",
+                     added_at="2026-12-01"),
+        "run": dict(tool_id=tool, started_at=T, adapter="web", adapter_version="1"),
+        "bait": dict(created_at=T),
+        "bait_value": dict(bait_id=add_bait(conn), receiver="canarytokens"),
+        "capture_flow": dict(run_id=run, time=T, method="GET", host="h", path="/", raw_ref="r"),
+        "canary_event": dict(bait_value_id=value, occurred_at=T, learned_at=T, kind="link_open", raw="{}"),
+        "incident": dict(tool_id=tool, control_ok=1),
+        "finding": dict(tool_id=tool, level="leak_proven", first_seen="2026-12-05", last_seen="2026-12-05",
+                        tests_total=1, state="draft"),
+    }
+    for index, word in enumerate(allowed):
+        extra = {"value": f"v{index}"} if table == "bait_value" else {}
+        insert(conn, table, **(rows[table] | extra | {column: word}))
+
+    extra = {"value": "last"} if table == "bait_value" else {}
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        insert(conn, table, **(rows[table] | extra | {column: "other"}))
+
+
+@pytest.mark.parametrize(
+    "bad_time",
+    ["2026-12-03 09:15:02", "2026-12-03T09:15:02Z", "2026-12-03T14:45:02.123+05:30", "1796289302", ""],
+)
+def test_times_are_stored_in_one_utc_format(conn, bad_time):
+    tool = add_tool(conn)
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        insert(conn, "run", tool_id=tool, started_at=bad_time, adapter="web", adapter_version="1")
+
+
+def test_every_time_and_date_field_is_checked(conn):
+    found = 0
+    for table in db.TABLES:
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()["sql"]
+        for column in columns(conn, table):
+            if column.endswith("_at") or column in {"time", "first_seen", "last_seen", "publish_after"}:
+                assert f"CHECK ({column} GLOB" in sql, f"{table}.{column}"
+                found += 1
+    assert found == 13
+
+
+def test_utc_text_converts_to_utc_and_sorts_by_time():
+    india = timezone(timedelta(hours=5, minutes=30))
+    assert db.utc_text(datetime(2026, 12, 3, 14, 45, 2, 123456, tzinfo=india)) == T
+    assert db.utc_text(datetime(2026, 12, 3, 9, 15, 2, tzinfo=timezone.utc)) == "2026-12-03T09:15:02.000Z"
+    assert db.utc_text(datetime(2026, 12, 3, 9, 15, 2, tzinfo=timezone.utc)) < T
+    with pytest.raises(ValueError):
+        db.utc_text(datetime(2026, 12, 3, 9, 15, 2))
+
+
+def test_utc_now_is_accepted_by_the_database(conn):
+    insert(conn, "bait", purpose="control", created_at=db.utc_now())
+
+
+def test_records_are_never_deleted(conn):
+    tool = add_tool(conn)
+    run = add_run(conn, tool)
+    bait = add_bait(conn)
+    add_message(conn, run, bait)
+    value = add_value(conn, bait)
+    event = add_event(conn, value)
+    incident = add_incident(conn, tool)
+    finding = add_finding(conn, tool)
+    insert(conn, "capture_flow", run_id=run, time=T, method="GET", host="h", path="/", raw_ref="r")
+    insert(conn, "incident_event", canary_event_id=event, incident_id=incident)
+    insert(conn, "finding_incident", incident_id=incident, finding_id=finding)
+    insert(conn, "disclosure", finding_id=finding, sent_to="maker", sent_at=T, shared="s", publish_after="2027-01-05")
+
+    for table in db.TABLES:
+        with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
+            conn.execute(f"DELETE FROM {table}")
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 1
+
+
+def test_the_file_is_private_and_keeps_its_records_when_reopened(tmp_path):
+    path = tmp_path / "store" / "test.sqlite"
+    conn = db.connect(path)
+    with conn:
+        add_tool(conn)
+    conn.close()
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    reopened = db.connect(path)
+    assert reopened.execute("SELECT name FROM tool").fetchone()["name"] == "ExampleChat"
+    assert reopened.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    reopened.close()
+
+
+def test_a_database_from_another_version_is_refused(tmp_path):
+    path = tmp_path / "test.sqlite"
+    conn = db.connect(path)
+    conn.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
+    conn.close()
+
+    with pytest.raises(RuntimeError, match="schema version"):
+        db.connect(path)

@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Nothing is built yet.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md).
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
