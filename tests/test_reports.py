@@ -19,6 +19,7 @@ from canarychat.reports import build_report, write_report
 
 NOON = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 SECRET_PATH = "/collect?q=pass-"
+OPERATOR_UNVERIFIED = "who runs this tool is not verified, so this host cannot be shown to belong to another company"
 
 
 def at(minutes=0, days=0):
@@ -63,12 +64,15 @@ def add_bait_message(conn, run, tag, minutes=0, days=0):
     return bait
 
 
-def add_flow(conn, run, host, party="third", owner="Example Ads Ltd", bait_seen=1, tag="x"):
-    """A stored request. An owner is stored the way the ownership list would give it, with the check behind it."""
+def add_flow(conn, run, host, party="third", owner="Example Ads Ltd", bait_seen=1, tag="x", method="list"):
+    """A stored request. An owner is stored the way the ownership list would give it, with the check behind it.
+
+    With method tool_record, it is stored the way the tool record gives the owner of the tool's own site.
+    """
     with conn:
         check = None
         if owner:
-            fields = (site_of(host), owner, "list", "a made-up ownership list")
+            fields = (site_of(host), owner, method, {"list": "a made-up ownership list", "tool_record": "the operator named in the tool record"}[method])
             found = conn.execute("SELECT id FROM owner_check WHERE (site, owner, method, source) = (?, ?, ?, ?)", fields).fetchone()
             check = found[0] if found else conn.execute(
                 "INSERT INTO owner_check (site, owner, method, source, checked_at) VALUES (?, ?, ?, ?, ?)", (*fields, at(-60))
@@ -200,18 +204,18 @@ def test_traffic_to_the_tools_own_server_or_to_an_unknown_owner_is_not_verified(
     assert "own-server" not in report and "quiet.ads" not in report
 
 
-@pytest.mark.parametrize("operator, own_site_owner, second_site_owner", [
-    (None, "Alpha Chat GmbH", "Alpha Chat GmbH"),  # the list names the tool's site and its second site alike
-    ("Alpha Chat GmbH", None, "alpha chat gmbh"),  # the tool record names the operator; capital letters play no part
+@pytest.mark.parametrize("operator, how_verified, second_site_owner", [
+    (None, "list", "Alpha Chat GmbH"),  # the list names the tool's site and its second site alike
+    ("Alpha Chat GmbH", "tool_record", "alpha chat gmbh"),  # the tool record names the operator; capital letters play no part
 ])
-def test_traffic_to_a_second_site_of_the_tools_own_owner_is_not_verified(conn, operator, own_site_owner, second_site_owner):
+def test_traffic_to_a_second_site_of_the_tools_own_owner_is_not_verified(conn, operator, how_verified, second_site_owner):
     tool = add_tool(conn, "alpha-chat")
     with conn:
         conn.execute("UPDATE tool SET operator = ? WHERE id = ?", (operator, tool))
     for index in range(2):
         run = add_run(conn, tool, days=index)
         add_bait_message(conn, run, f"a{index}", days=index)
-        add_flow(conn, run, "api.alpha-chat.invalid", party="first", owner=own_site_owner)
+        add_flow(conn, run, "api.alpha-chat.invalid", party="first", owner="Alpha Chat GmbH", method=how_verified)
         add_flow(conn, run, "alpha-static.invalid", party="third", owner=second_site_owner)
         add_flow(conn, run, "track.ads.invalid", party="third", owner="Example Ads Ltd")
 
@@ -221,6 +225,96 @@ def test_traffic_to_a_second_site_of_the_tools_own_owner_is_not_verified(conn, o
     assert f"alpha-static.invalid ({second_site_owner}, named by the ownership list) in 2 run(s)" in section(report, 4)
     assert "this host has the same owner as the tool, so it does not show another company" in section(report, 4)
     assert "alpha-static" not in section(report, 3)
+    assert OPERATOR_UNVERIFIED not in report
+
+
+def bait_twice_to_other_sites(conn, operator=None):
+    """Two tests of one tool. The bait went to an advertising company and to a second site of the tool's own
+    company, and the list names both owners. Nothing says yet who owns the tool's own site."""
+    tool = add_tool(conn, "alpha-chat")
+    with conn:
+        conn.execute("UPDATE tool SET operator = ? WHERE id = ?", (operator, tool))
+    for index in range(2):
+        run = add_run(conn, tool, days=index)
+        add_bait_message(conn, run, f"a{index}", days=index)
+        add_flow(conn, run, "api.alpha-chat.invalid", party="first", owner=None)
+        add_flow(conn, run, "alpha-static.invalid", party="third", owner="Alpha Chat GmbH")
+        add_flow(conn, run, "track.ads.invalid", party="third", owner="Example Ads Ltd")
+    return tool
+
+
+def test_no_traffic_counts_for_a_tool_until_its_own_operator_is_verified(conn):
+    bait_twice_to_other_sites(conn)
+    before = build_report(conn, now=at(5, days=1))
+
+    record_owner(conn, "alpha-chat.invalid", "Alpha Chat GmbH", "its legal notice", checked_at=at(2, days=1))
+    label_flows(conn, None)
+    after = build_report(conn, now=at(5, days=1))
+
+    # Both owners are verified, yet neither host counts: either could be the tool's own.
+    assert count(before, "Verified evidence") == 0 and "None." in section(before, 3)
+    assert f"track.ads.invalid (Example Ads Ltd, named by the ownership list) in 2 run(s) | {at()} to {at(days=1)} | {OPERATOR_UNVERIFIED} |" in section(before, 4)
+    assert f"alpha-static.invalid (Alpha Chat GmbH, named by the ownership list) in 2 run(s) | {at()} to {at(days=1)} | {OPERATOR_UNVERIFIED} |" in section(before, 4)
+    assert "Nothing in this report is verified evidence about any tool." in before
+    assert "Who runs these tools is not verified: alpha-chat. " in section(before, 7)
+    assert "| alpha-chat | 2 | 2 | 4 | Alpha Chat GmbH, Example Ads Ltd | 0 |" in section(before, 7)
+    # With the operator verified, the other company counts and the tool's own second site is told apart.
+    assert count(after, "Verified evidence") == 1
+    assert "track.ads.invalid (Example Ads Ltd, named by the ownership list) in 2 run(s)" in section(after, 3)
+    assert "alpha-static" not in section(after, 3)
+    assert "this host has the same owner as the tool, so it does not show another company |" in section(after, 4)
+    assert OPERATOR_UNVERIFIED not in after and "Who runs these tools" not in after
+    assert "| alpha-chat | 2 | 2 | 4 | Alpha Chat GmbH (the tool's own owner), Example Ads Ltd | 0 |" in section(after, 7)
+    # A report as of a time before the operator was verified counts nothing.
+    assert count(build_report(conn, now=at(1, days=1)), "Verified evidence") == 0
+
+
+def test_traffic_stops_counting_when_the_check_of_the_tools_operator_is_taken_back(conn):
+    bait_twice_to_other_sites(conn)
+    record_owner(conn, "alpha-chat.invalid", "Alpha Chat GmbH", "its legal notice", checked_at=at(2, days=1))
+    label_flows(conn, None)
+
+    withdraw_owner(conn, "alpha-chat.invalid", "the notice names another company", checked_at=at(3, days=1))
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert section(report, 4).count(OPERATOR_UNVERIFIED) == 2
+    assert "Who runs these tools is not verified: alpha-chat. " in section(report, 7)
+    assert count(build_report(conn, now=at(2, days=1)), "Verified evidence") == 1  # as it stood before that
+
+
+def test_an_operator_named_in_the_tool_record_counts_only_once_a_check_of_the_tools_own_site_stands_behind_it(conn):
+    bait_twice_to_other_sites(conn, operator="alpha chat gmbh")
+    before = build_report(conn, now=at(5, days=1))
+
+    labelled = label_flows(conn, None)
+    after = build_report(conn)
+
+    # The name alone already marks the tool's own second site, but it lets nothing count.
+    assert count(before, "Verified evidence") == 0
+    assert f"this host has the same owner as the tool, so it does not show another company; {OPERATOR_UNVERIFIED} |" in section(before, 4)
+    assert section(before, 4).count(OPERATOR_UNVERIFIED) == 2
+    assert labelled.known == 2
+    assert conn.execute("SELECT site, owner, method FROM owner_check WHERE method = 'tool_record'").fetchall()[0][:] == ("alpha-chat.invalid", "alpha chat gmbh", "tool_record")
+    assert count(after, "Verified evidence") == 1
+    assert "track.ads.invalid (Example Ads Ltd, named by the ownership list) in 2 run(s)" in section(after, 3)
+    assert "alpha-static" not in section(after, 3) and OPERATOR_UNVERIFIED not in after
+
+
+def test_a_tool_whose_requests_have_no_party_label_has_no_verified_operator(conn):
+    """An extension has no website of its own to measure against, so none of its requests is first party."""
+    tool = add_tool(conn, "alpha-helper", type="extension")
+    with conn:
+        conn.execute("UPDATE tool SET operator = 'Alpha Chat GmbH' WHERE id = ?", (tool,))
+    for index in range(2):
+        run = add_run(conn, tool, days=index)
+        add_bait_message(conn, run, f"a{index}", days=index)
+        add_flow(conn, run, "track.ads.invalid", party=None, owner="Example Ads Ltd")
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert f"this host has no first or third party label; {OPERATOR_UNVERIFIED} |" in section(report, 4)
 
 
 def test_the_report_lists_who_each_tools_requests_went_to_and_says_unknown_where_no_owner_is_verified(conn):
@@ -244,6 +338,8 @@ def test_the_report_lists_who_each_tools_requests_went_to_and_says_unknown_where
         "| alpha-chat | 2 | 2 | 12 | Alpha Chat GmbH (the tool's own owner), Example Ads Ltd | 2: 203.0.113.9, mystery.invalid |"
     ) in contacts
     assert "| beta-chat | 1 | 1 | 0 (and 1 with no first or third party label) | none | 1: old-row.invalid |" in contacts
+    # Nothing names the owner of beta-chat's own site, so the report says that nothing can count for it.
+    assert "Who runs these tools is not verified: beta-chat. An owner named for them above may be the tool's own, and no traffic counts as evidence for them." in contacts
     assert "This is not evidence" in contacts and "Unknown means the owner could not be verified" in contacts
     assert SECRET_PATH not in contacts
     # A request the report's date does not reach yet is left out.
@@ -324,6 +420,10 @@ def test_a_name_stored_without_a_record_of_how_it_was_verified_never_counts(conn
     for index in range(2):
         old.execute("INSERT INTO run (tool_id, started_at, finished_at, adapter, adapter_version, result) VALUES (1, ?, ?, 'x', '1', 'sent')", (at(days=index), at(1, days=index)))
         old.execute(
+            "INSERT INTO capture_flow (run_id, time, method, host, path, party, bait_seen, raw_ref) VALUES (?, ?, 'GET', 'www.alpha-chat.invalid', '/', 'first', 0, 'r')",
+            (index + 1, at(days=index)),
+        )
+        old.execute(
             "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, party, bait_seen, raw_ref) VALUES (?, ?, 'POST', 'track.ads.invalid', '/', 'Example Ads Ltd', 'third', 1, 'r')",
             (index + 1, at(days=index)),
         )
@@ -337,9 +437,11 @@ def test_a_name_stored_without_a_record_of_how_it_was_verified_never_counts(conn
     assert "track.ads.invalid (owner unknown) in 2 run(s)" in section(report, 4)
     assert "a name is stored for the owner of this host without a record of how it was verified" in section(report, 4)
     assert "Example Ads Ltd" not in report
-    assert "| alpha-chat | 2 | 0 | 2 | none | 1: ads.invalid |" in section(report, 7)
-    # The same name from the list gives it the missing check; then it counts.
+    assert "| alpha-chat | 2 | 2 | 2 | none | 1: ads.invalid |" in section(report, 7)
+    # The same name from the list gives it the missing check. It counts once the tool's own operator is verified too.
     label_flows(updated, OwnerList({"ads.invalid": "Example Ads Ltd"}))
+    assert count(build_report(updated), "Verified evidence") == 0 and OPERATOR_UNVERIFIED in section(build_report(updated), 4)
+    label_flows(updated, OwnerList({"ads.invalid": "Example Ads Ltd", "alpha-chat.invalid": "Alpha Chat GmbH"}))
     assert count(build_report(updated), "Verified evidence") == 1
     with pytest.raises(sqlite3.IntegrityError, match="together with the check"):
         updated.execute("INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, raw_ref) VALUES (1, ?, 'GET', 'h', '/', 'A Guess', 'r')", (at(),))

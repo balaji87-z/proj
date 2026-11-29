@@ -7,6 +7,7 @@ observations that are not evidence yet, and tests that are complete, incomplete,
 It gives no result level, and it never prints a bait value, a message, an answer or a request path.
 Where a host is shown, its owner is shown with it, or "owner unknown" when that could not be verified.
 An owner counts only through the owner_check record that says how it was verified (owners.py).
+Traffic to another site counts as evidence only for a tool whose own operator is verified in the same way.
 
     uv run python -m canarychat.reports     # writes data/reports/experiment-<date>.md and prints it
 """
@@ -104,6 +105,11 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
             "- First party and third party compare the site of a host with the site of the tested website. "
             "They do not say who owns a host, so traffic counts as verified only when the owner is known "
             "and is not the tool's own."
+        ),
+        (
+            "- That comparison needs to know who runs the tool. Traffic counts for a tool only when a check that "
+            "stands names the owner of the tool's own site. Until then no traffic of that tool is evidence, "
+            "whoever owns the other host, because the other host may be the tool's own."
         ),
         (
             "- An owner counts only with a record of how it was verified: the ownership list (DuckDuckGo Tracker "
@@ -205,22 +211,34 @@ def _name_key(name: str) -> str:
     return "".join(letter for letter in name.casefold() if letter.isalnum())
 
 
+_OPERATOR_UNVERIFIED = (
+    "who runs this tool is not verified, so this host cannot be shown to belong to another company"
+)
+
+
 def _own_owners(conn, flows):
-    """For each tool, the names under which the tool itself appears as an owner, as _name_key gives them."""
-    own = {}
+    """What is known about who runs each tool: the tool's own names, and the tools whose operator is verified.
+
+    The names are those under which the tool itself appears as an owner, as _name_key gives them.
+    An operator is verified when a check that stands names the owner of a host on the tool's own site.
+    A name in the tool record alone is not: it makes a host of that name the tool's own, which can only
+    take evidence away, but it lets no traffic count until the requests to the tool's own site are labelled from it.
+    """
+    own, verified = {}, set()
     for row in conn.execute("SELECT id, operator FROM tool WHERE operator IS NOT NULL"):
         if _name_key(row["operator"]):
             own.setdefault(row["id"], set()).add(_name_key(row["operator"]))
     for flow in flows:
         if flow["party"] == "first" and flow["check"]:
             own.setdefault(flow["tool_id"], set()).add(_name_key(flow["check"].owner))
-    return own
+            verified.add(flow["tool_id"])
+    return own, verified
 
 
 def _traffic(conn, until):
     """Bait seen in traffic to a host that is not the tool's own, per tool and host."""
     flows = _flows_by_owner(conn, until)
-    own = _own_owners(conn, flows)
+    own, verified = _own_owners(conn, flows)
     items = []
     for flow in flows:
         if flow["bait_seen"] != 1 or flow["party"] == "first":
@@ -234,6 +252,9 @@ def _traffic(conn, until):
             problems.append(flow["unverified"])
         elif _name_key(check.owner) in own.get(flow["tool_id"], ()):
             problems.append("this host has the same owner as the tool, so it does not show another company")
+        if flow["tool_id"] not in verified:
+            # Without the tool's own operator, a verified owner of this host may still be the tool itself.
+            problems.append(_OPERATOR_UNVERIFIED)
         if runs < RUNS_NEEDED:
             problems.append(f"seen in {runs} run; {RUNS_NEEDED} separate runs are needed")
         owner = f"{check.owner}, {_HOW[check.method]}" if check else _UNKNOWN
@@ -252,7 +273,7 @@ def _contacts(conn, until):
     flows = _flows_by_owner(conn, until)
     if not flows:
         return ["No traffic has been captured."]
-    own = _own_owners(conn, flows)
+    own, verified = _own_owners(conn, flows)
     tools = {}
     for flow in flows:
         tool = tools.setdefault(flow["tool_id"], {
@@ -285,6 +306,16 @@ def _contacts(conn, until):
     by_hand = sorted(
         {check for flow in flows if (check := flow["check"]) and check.method == "manual"}, key=lambda check: check.site
     )
+    unverified = [" ".join(tool["name"].split()) for tool_id, tool in tools.items() if tool_id not in verified]
+    operators = [
+        (
+            f"Who runs these tools is not verified: {', '.join(unverified)}. An owner named for them above may be "
+            "the tool's own, and no traffic counts as evidence for them. To change that, record the owner of the "
+            "tool's own site with the source that verified it, or name the operator in the tool record and "
+            "label the stored requests again."
+        ),
+        "",
+    ] if unverified else []
     return [
         (
             "Every request of the test runs is counted here, whether or not bait was in it. This is not evidence: "
@@ -298,6 +329,7 @@ def _contacts(conn, until):
         "",
         *table,
         "",
+        *operators,
         "Owners that a person looked up, for sites the ownership list does not know:",
         "",
         *(
