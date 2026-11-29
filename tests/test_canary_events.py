@@ -158,12 +158,16 @@ def test_the_same_alert_twice_is_one_event_and_a_second_access_is_a_second_event
     assert conn.execute("SELECT count(*) FROM canary_event").fetchone()[0] == 2
 
 
-def test_a_time_that_is_not_utc_is_refused(conn):
+@pytest.mark.parametrize("bad_time", ["2026-12-03 17:30:00", "2026-12-03T17:30:00+05:30", "2026-12-03T12:00:00Z", ""])
+def test_a_time_that_is_not_in_the_stored_utc_form_is_refused(conn, bad_time):
     send_to_tool(conn, "t1")
-    alert = Alert("https://t1.local-test.invalid/notes", "link_open", "2026-12-03 17:30:00", "{}")
+    store_bait(conn, "self_test", local_values("s1"), created_at=at())
 
-    with pytest.raises(sqlite3.IntegrityError):
-        record_event(conn, alert)
+    for tag in ("t1", "s1"):
+        with pytest.raises(ValueError, match="UTC"):
+            record_event(conn, Alert(f"https://{tag}.local-test.invalid/notes", "link_open", bad_time, "{}"))
+
+    assert conn.execute("SELECT count(*) FROM canary_event").fetchone()[0] == 0
 
 
 def test_control_is_ok_while_nothing_touches_control_bait(conn):

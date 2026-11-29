@@ -4,6 +4,7 @@ The file holds bait and must never leave the owner's machine.
 """
 
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -26,6 +27,9 @@ TABLES = (
     "finding_incident",
     "disclosure",
 )
+
+# The stored form of a time, as utc_text() writes it.
+UTC_TEXT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 
 _DIGIT = "[0-9]"
 _DATE = f"{_DIGIT * 4}-{_DIGIT * 2}-{_DIGIT * 2}"

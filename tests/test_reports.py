@@ -250,6 +250,14 @@ def test_bait_that_was_never_sent_but_was_accessed_points_at_our_own_store(conn)
     assert "the bait was never sent to a tool, so this access points at our own store" in section(report, 4)
 
 
+def test_an_alarm_stamped_by_a_clock_that_runs_ahead_is_not_left_out(conn):
+    control_bait(conn)
+    ahead = db.utc_text(datetime.now(timezone.utc) + timedelta(minutes=10))
+    record_event(conn, Alert("https://c1.local-test.invalid/notes", "link_open", ahead, "{}"))
+
+    assert "Control bait: ALARM" in build_report(conn)
+
+
 def test_a_control_alarm_is_shown_loudly(conn):
     control_bait(conn)
     record_event(conn, Alert("https://c1.local-test.invalid/notes", "link_open", at(days=1), "{}"))

@@ -43,6 +43,8 @@ def record_event(conn: sqlite3.Connection, alert: Alert, learned_at: str | None 
     Every other access is left without a class for the classifier.
     The same alert recorded twice gives one event.
     """
+    if not db.UTC_TEXT.fullmatch(alert.occurred_at):
+        raise ValueError("occurred_at must be a UTC time in the stored form, as db.utc_text() gives it")
     found = conn.execute(
         "SELECT bait_value.id, bait_value.kind, bait.purpose, bait.created_at FROM bait_value "
         "JOIN bait ON bait.id = bait_value.bait_id WHERE bait_value.value = ?",

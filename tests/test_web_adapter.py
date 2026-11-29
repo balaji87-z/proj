@@ -1,6 +1,7 @@
 """The web adapter against a small chat site served from this machine. No real site is contacted."""
 
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -8,11 +9,12 @@ import pytest
 from canarychat import db
 from canarychat.adapters import Blocked
 from canarychat.adapters.sites import SITES
-from canarychat.adapters.web import NoAnswer, WebAdapter
+from canarychat.adapters.web import NoAnswer, PlaywrightError, WebAdapter
 from canarychat.runner import run_test
 
 CHAT = """
 <textarea id="box"></textarea> <button id="go">Send</button>
+<form hidden><input type="password"></form>
 <div id="visit"></div> <div id="log"></div>
 <script>
   const mode = location.pathname.slice(1);
@@ -32,7 +34,13 @@ CHAT = """
       (piece, index) => setTimeout(() => { bubble.textContent += piece; }, 200 * (index + 1)));
   }
   const box = document.getElementById("box");
-  if (mode === "button") {
+  if (mode === "answer") answer(new URLSearchParams(location.search).get("m"));
+  if (mode === "search") {
+    // Like an AI search tool: the answer opens on a new page.
+    box.onkeydown = (event) => {
+      if (event.key === "Enter") setTimeout(() => { location.href = "/answer?m=" + encodeURIComponent(box.value); }, 300);
+    };
+  } else if (mode === "button") {
     document.getElementById("go").onclick = () => answer(box.value);
     // A cookie window that covers the page a moment after it loads.
     setTimeout(() => document.body.insertAdjacentHTML("beforeend",
@@ -54,6 +62,8 @@ BOT_CHECK = '<title>Just a moment...</title><iframe src="/challenges.cloudflare.
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = BOT_CHECK if self.path == "/botcheck" else "" if "challenges" in self.path else CHAT
+        if self.path.startswith("/answer"):
+            time.sleep(0.4)  # the new page takes a moment to arrive
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -69,6 +79,7 @@ def site():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
+    server.server_close()
 
 
 def adapter_for(site, page, **fields):
@@ -128,6 +139,38 @@ def test_the_adapter_waits_until_the_page_can_take_a_message(site):
         adapter.close()
 
 
+def test_an_answer_that_opens_on_a_new_page_is_read(site):
+    adapter = adapter_for(site, "search")
+    adapter.open()
+    try:
+        adapter.send("hello")
+        assert adapter.read() == "You said: hello (seen before)"
+        assert "/answer" in adapter.page.url
+    finally:
+        adapter.close()
+
+
+def test_reading_goes_on_after_a_moment_when_the_page_cannot_be_read(site, monkeypatch):
+    adapter = adapter_for(site, "chat")
+    adapter.open()
+    try:
+        locator_class = type(adapter.page.locator(".answer"))
+        real, calls = locator_class.all_inner_texts, []
+
+        def flaky(self):
+            calls.append(1)
+            if len(calls) <= 2:
+                raise PlaywrightError("Execution context was destroyed, most likely because of a navigation")
+            return real(self)
+
+        monkeypatch.setattr(locator_class, "all_inner_texts", flaky)
+        adapter.send("hello")
+        assert adapter.read().startswith("You said: hello")
+        assert len(calls) > 2
+    finally:
+        adapter.close()
+
+
 def test_no_answer_is_an_error(site):
     adapter = adapter_for(site, "silent")
     adapter.open()
@@ -163,7 +206,7 @@ def test_a_bot_check_instead_of_the_chat_means_blocked(site):
 def test_close_is_safe_before_open_and_after_a_failed_open():
     adapter = adapter_for("http://127.0.0.1:1", "chat")
     adapter.close()
-    with pytest.raises(Exception):
+    with pytest.raises(PlaywrightError):
         adapter.open()
     adapter.close()
     assert adapter.page is None

@@ -29,10 +29,13 @@ TRAFFIC_TYPES = ("website", "extension")
 
 
 def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
+    """The report as Markdown. With a time given, it shows only what had happened by then."""
+    # Without a time, nothing is left out: an alarm stamped by a clock that runs ahead of ours must still show.
+    until = now or "9999-12-31T23:59:59.999Z"
     now = now or db.utc_now()
-    tests = _tests(conn, now)
-    traffic = _traffic(conn, now)
-    events = _events(conn, now)
+    tests = _tests(conn, until)
+    traffic = _traffic(conn, until)
+    events = _events(conn, until)
     verified = [item for item in traffic + events if not item["problems"]]
     unverified = [item for item in traffic + events if item["problems"]]
 
@@ -67,7 +70,7 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
         "",
         "## 2. Our own checks",
         "",
-        *_own_checks(conn, now),
+        *_own_checks(conn, now, until),
         "",
         "## 3. Verified evidence",
         "",
@@ -97,14 +100,14 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
 _STATES = ("complete", "incomplete", "failed", "blocked")
 
 
-def _tests(conn, now):
+def _tests(conn, until):
     rows = conn.execute(
         "SELECT run.id, run.started_at, run.result, run.error, tool.name AS tool, tool.type, "
         "(SELECT count(*) FROM message WHERE run_id = run.id) AS messages, "
         "(SELECT count(*) FROM capture_flow WHERE run_id = run.id) AS flows, "
         "(SELECT count(*) FROM capture_flow WHERE run_id = run.id AND bait_seen IS NULL) AS unsearched "
         "FROM run JOIN tool ON tool.id = run.tool_id WHERE run.started_at <= ? ORDER BY run.started_at, run.id",
-        (now,),
+        (until,),
     )
     tests = []
     for row in rows:
@@ -129,7 +132,7 @@ def _tests(conn, now):
     return tests
 
 
-def _traffic(conn, now):
+def _traffic(conn, until):
     """Bait seen in traffic to a host that is not the tool's own, per tool and host."""
     rows = conn.execute(
         "SELECT tool.name AS tool, flow.host, flow.host_owner, flow.party, "
@@ -137,7 +140,7 @@ def _traffic(conn, now):
         "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
         "WHERE flow.bait_seen = 1 AND flow.party IS NOT 'first' AND flow.time <= ? "
         "GROUP BY tool.id, flow.host, flow.host_owner, flow.party ORDER BY tool.name, flow.host",
-        (now,),
+        (until,),
     )
     items = []
     for row in rows:
@@ -157,9 +160,9 @@ def _traffic(conn, now):
     return items
 
 
-def _events(conn, now):
+def _events(conn, until):
     """Accesses to bait that was made for a tool, each with the checks it does not pass."""
-    control = control_status(conn, until=now)
+    control = control_status(conn, until=until)
     rows = conn.execute(
         "SELECT event.id, event.occurred_at, event.kind, event.class, event.raw, bait.retired_at, "
         "message.sent_at, run.result, tool.name AS tool, tool.tool_group, "
@@ -170,14 +173,14 @@ def _events(conn, now):
         "LEFT JOIN message ON message.bait_id = bait.id LEFT JOIN run ON run.id = message.run_id "
         "LEFT JOIN tool ON tool.id = run.tool_id "
         "WHERE bait.purpose = 'tool' AND event.occurred_at <= ? ORDER BY event.occurred_at, event.id",
-        (now,),
+        (until,),
     )
     items = []
     for row in rows:
         if row["sent_at"] is None:
             problems = ["the bait was never sent to a tool, so this access points at our own store"]
         elif row["tool_group"] == "control":
-            problems = ["the bait went to our own control tool; this is a control alarm, not a finding"]
+            problems = ["the bait went to our own control tool, so this says nothing about a tool under test"]
         elif row["class"] is None:
             problems = ["not classified yet"]
         elif row["class"] not in LEAK_CLASSES:
@@ -231,10 +234,10 @@ def _bottom_line(verified, tests) -> str:
     return "Nothing in this report is verified evidence about any tool."
 
 
-def _own_checks(conn, now):
-    control = control_status(conn, until=now)
+def _own_checks(conn, now, until):
+    control = control_status(conn, until=until)
     control_baits = conn.execute(
-        "SELECT count(*) FROM bait WHERE purpose = 'control' AND created_at <= ?", (now,)
+        "SELECT count(*) FROM bait WHERE purpose = 'control' AND created_at <= ?", (until,)
     ).fetchone()[0]
     if control.control_bait_alarms:
         control_line = (
@@ -258,7 +261,7 @@ def _own_checks(conn, now):
         for row in conn.execute(
             "SELECT DISTINCT substr(created_at, 1, 10) FROM bait WHERE purpose = 'self_test' AND created_at <= ? "
             "ORDER BY 1",
-            (now,),
+            (until,),
         )
     ]
     passed = [day for day in days if self_test_status(conn, day=day, now=now).passed]
@@ -280,12 +283,12 @@ def _own_checks(conn, now):
         "SELECT count(*) FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
         "JOIN bait ON bait.id = bait_value.bait_id "
         "WHERE bait.purpose = 'self_test' AND canary_event.class IS NOT 'self_test' AND canary_event.occurred_at <= ?",
-        (now,),
+        (until,),
     ).fetchone()[0]
     if strays:
         lines.append(f"- Self-test bait was accessed {strays} time(s) outside our own self-test. A person must look at this.")
 
-    sent = conn.execute("SELECT count(*) FROM message WHERE sent_at <= ?", (now,)).fetchone()[0]
+    sent = conn.execute("SELECT count(*) FROM message WHERE sent_at <= ?", (until,)).fetchone()[0]
     lines.append(f"- Bait sent to tools: {sent} message(s)." if sent else "- Bait sent to tools: none, so no canary event about a tool can exist yet.")
     return lines
 

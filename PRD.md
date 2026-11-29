@@ -1,7 +1,7 @@
 # CanaryChat: product requirements (PRD)
 
 Status: draft 3, 2026-11-29. Owner: Kavin Harish. "CanaryChat" is a working name.
-Nothing is built yet. This document says what the product must do, not how the code is written.
+This document says what the product must do, not how the code is written. What is built so far is listed in README.md and ROADMAP.md.
 
 ## 1. Summary
 

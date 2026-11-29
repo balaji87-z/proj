@@ -24,10 +24,9 @@ def class_from_purpose(purpose: str, made_at: str, occurred_at: str) -> str | No
     """
     if purpose == "control":
         return "control_alarm"
-    if purpose == "self_test":
-        # No lower limit: a receiver's clock can run a little behind ours.
-        if datetime.fromisoformat(occurred_at) <= datetime.fromisoformat(made_at) + SELF_TEST_WAIT:
-            return "self_test"
+    # No lower limit on the time: a receiver's clock can run a little behind ours.
+    if purpose == "self_test" and datetime.fromisoformat(occurred_at) <= datetime.fromisoformat(made_at) + SELF_TEST_WAIT:
+        return "self_test"
     return None
 
 

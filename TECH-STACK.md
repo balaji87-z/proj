@@ -1,6 +1,6 @@
 # Tech stack
 
-Last updated 2026-11-29. These are proposals. The Python libraries are declared in `pyproject.toml`; nothing else is set up yet.
+Last updated 2026-11-29. In use so far: Python 3.12, uv, Playwright with Chromium, SQLite and pytest. mitmproxy and Telethon are declared in `pyproject.toml` but not used yet. The rest are proposals.
 Rule for choosing: free, well known, and already used by the earlier studies where possible.
 
 | Need | Choice | Why | Other option |

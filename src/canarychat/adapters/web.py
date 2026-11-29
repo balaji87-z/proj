@@ -77,7 +77,10 @@ class WebAdapter(Adapter):
         text, unchanged_since = "", time.monotonic()
         while time.monotonic() < deadline:
             self.page.wait_for_timeout(250)
-            texts = [found.strip() for found in answers.all_inner_texts()]
+            try:
+                texts = [found.strip() for found in answers.all_inner_texts()]
+            except PlaywrightError:
+                continue  # the page was moving to a new address at that moment
             latest = texts[-1] if texts else ""
             if latest != text:
                 text, unchanged_since = latest, time.monotonic()
@@ -99,7 +102,8 @@ class WebAdapter(Adapter):
 
     def _block_reason(self) -> str | None:
         for selector, reason in self.block_signs.items():
-            if self.page.locator(selector).first.is_visible():
+            # Sites keep hidden login forms in the page, so only a sign that is shown counts.
+            if self.page.locator(f"{selector}:visible").count():
                 return reason
         return None
 
