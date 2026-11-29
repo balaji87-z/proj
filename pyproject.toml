@@ -1,0 +1,28 @@
+[project]
+name = "canarychat"
+version = "0.0.0"
+description = "Finds out which third-party AI tools leak what people type into them."
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Kavin Harish" }]
+dependencies = [
+    "mitmproxy>=12.3.1",
+    "playwright>=1.65.2",
+]
+
+[project.optional-dependencies]
+telegram = [
+    "telethon>=1.46.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

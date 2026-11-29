@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. No code exists yet.
+"CanaryChat" is a working name. Status: planning. The Python package is an empty skeleton; nothing works yet.
 
 ## The idea in four lines
 
@@ -43,5 +43,23 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 | [THREAT-MODEL.md](THREAT-MODEL.md) | How the system itself could fail or be attacked |
 | [ETHICS-AND-LEGAL.md](ETHICS-AND-LEGAL.md) | What the system is allowed to do |
 | [ROADMAP.md](ROADMAP.md) | The releases, their tasks and checks |
+
+## Code
+
+| Path | What it holds |
+| --- | --- |
+| `src/canarychat/` | One module per part in [ARCHITECTURE.md](ARCHITECTURE.md) section 2 |
+| `src/canarychat/adapters/` | The web, Telegram and extension adapters |
+| `tests/` | pytest tests |
+| `data/` | The bait database and saved traffic. Private, never committed |
+
+Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
+
+```
+uv sync                         # Python 3.12, Playwright, mitmproxy, pytest
+uv run playwright install chromium
+uv run pytest
+uv sync --extra telegram        # adds Telethon, needed from version 0.2
+```
 
 Owner: Kavin Harish.

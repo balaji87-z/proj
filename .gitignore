@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Private data: must never be committed (ARCHITECTURE.md section 7).
+# The bait database, saved traffic, and account or session secrets.
+data/
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.har
+*.flows
+*.mitm
+*.session
+*.session-journal
+.env
+.env.*
+
+# Local tools
+.ink/
+.DS_Store

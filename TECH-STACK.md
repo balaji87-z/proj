@@ -1,11 +1,12 @@
 # Tech stack
 
-Last updated 2026-11-29. These are proposals. Nothing is installed yet.
+Last updated 2026-11-29. These are proposals. The Python libraries are declared in `pyproject.toml`; nothing else is set up yet.
 Rule for choosing: free, well known, and already used by the earlier studies where possible.
 
 | Need | Choice | Why | Other option |
 | --- | --- | --- | --- |
 | Language | Python 3.12 | Every tool below has a Python interface; the UC Davis code is Python | TypeScript |
+| Packages and environment | uv, with a standard `pyproject.toml` and a lock file | One command installs Python 3.12 and the same library versions every time | pip and venv |
 | Browser automation | Playwright with Chromium | Fresh profile per run, can load one extension, records traffic | Selenium |
 | Traffic capture | mitmproxy | Used by the UC Davis study; their parser can be reused; saves full requests | Browser HAR files only |
 | Telegram | Telethon (user account API) | A bot account cannot message other bots; a user account can | Pyrogram |
