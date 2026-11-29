@@ -11,6 +11,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 from canarychat.adapters.base import Adapter, Blocked
+from canarychat.capture import site_of
 
 # The cookie window of Google's consent tool, which many advert-funded sites show.
 GOOGLE_CONSENT = "button.fc-cta-consent"
@@ -18,6 +19,10 @@ GOOGLE_CONSENT = "button.fc-cta-consent"
 
 class NoAnswer(Exception):
     """The message was sent and no answer came back in time."""
+
+
+class OffSite(Exception):
+    """The browser is no longer on the website being tested, so the message was not typed."""
 
 
 class WebAdapter(Adapter):
@@ -67,8 +72,23 @@ class WebAdapter(Adapter):
             if self.ready:
                 self.page.locator(self.ready).first.wait_for()
 
+    def check(self) -> None:
+        """The page is still on the tested website and shows the box for the message."""
+        with self._blocked_or_broken():
+            self._stay_on_site()
+            self.page.locator(self.input).first.wait_for()
+            # A page can move on while the box is awaited, so the site is looked at again.
+            self._stay_on_site()
+
+    def _stay_on_site(self) -> None:
+        # A site can send the browser elsewhere: a login service, a parked name, a new owner.
+        # A message typed there would give this website's bait to another site.
+        if site_of(self.page.url) != site_of(self.url):
+            raise OffSite()
+
     def send(self, message: str) -> None:
         with self._blocked_or_broken():
+            self._stay_on_site()
             box = self.page.locator(self.input).first
             box.fill(message)
             if self.send_button:

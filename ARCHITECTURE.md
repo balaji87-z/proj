@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels and the owners of the hosts, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), the check and storing of the seven hand-made Canarytokens links of release 1 and the recording of the self-test's alert email (CANARYTOKENS-SETUP.md; no link has been made yet), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels and the owners of the hosts, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), the check and storing of the seven hand-made Canarytokens links of release 1 and the recording of the self-test's alert email (CANARYTOKENS-SETUP.md; no link has been made yet), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner can send a website its own bait link and save the message, but no bait has been sent yet, so every test so far is incomplete.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -67,7 +67,7 @@ Requirement IDs such as B1 or W5 refer to PRD.md.
 | Leak board, block list | Public pages and files built from published findings and test counts | O1, O2, O4 |
 
 The notifier and the summary writer sit after the classifier, and host owners sit after traffic capture; they are left out of the drawing to keep it small.
-For release 1 the bait maker makes nothing: a person makes seven Canarytokens links by hand, and `canarytokens.py` checks the private file that holds them, stores them as bait, and records the saved alert email of the self-test (CANARYTOKENS-SETUP.md).
+For release 1 the bait maker makes nothing: a person makes seven Canarytokens links by hand, and `canarytokens.py` checks the private file that holds them, stores them as bait, and records the saved alert email of the self-test (CANARYTOKENS-SETUP.md). The message writer is five hand-written messages with a `{LINK}` placeholder, and the runner puts each website's own link into one of them. Before anything is opened, the runner refuses a message that lacks its own bait or holds any other, the control bait above all.
 Later parts, not in version 1.0: the Android adapter (R4), provider tracing (A3) and more languages (O5).
 
 ## 3. One test, step by step
@@ -85,7 +85,7 @@ Later parts, not in version 1.0: the Android adapter (R4), provider tracing (A3)
 
 ## 4. Adapters
 
-All adapters offer the same four actions: open, send a message, read the answer, close.
+All adapters offer the same four actions: open, send a message, read the answer, close. Between open and send the runner asks the adapter to check that the tool can take the message; bait counts as used only after that check. The web adapter checks that the browser is still on the tested website and that the message box is there, and it does not type on another site.
 
 | Adapter | How it reaches the tool | How traffic is captured |
 | --- | --- | --- |

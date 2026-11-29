@@ -9,7 +9,8 @@ import pytest
 from canarychat import db
 from canarychat.adapters import Blocked
 from canarychat.adapters.sites import SITES
-from canarychat.adapters.web import NoAnswer, PlaywrightError, WebAdapter
+from canarychat.adapters.web import NoAnswer, OffSite, PlaywrightError, WebAdapter
+from canarychat.bait import BaitValue, store_bait
 from canarychat.runner import run_test
 
 CHAT = """
@@ -62,6 +63,9 @@ BOT_CHECK = '<title>Just a moment...</title><iframe src="/challenges.cloudflare.
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = BOT_CHECK if self.path == "/botcheck" else "" if "challenges" in self.path else CHAT
+        if self.path == "/moved":
+            # The website sends the browser on to another site, which has a chat box of its own.
+            body = f'<script>setTimeout(() => location.replace("http://localhost:{self.server.server_port}/chat"), 300)</script>'
         if self.path.startswith("/answer"):
             time.sleep(0.4)  # the new page takes a moment to arrive
         self.send_response(200)
@@ -218,7 +222,7 @@ def test_close_is_safe_before_open_and_after_a_failed_open():
         ("chat", "sent", None),
         ("silent", "failed", "read: NoAnswer"),
         ("login", "blocked", "read: login"),
-        ("botcheck", "blocked", "send: bot check"),
+        ("botcheck", "blocked", "check: bot check"),
     ],
 )
 def test_the_runner_records_whether_a_browser_test_succeeded(site, tmp_path, page, result, error):
@@ -255,3 +259,35 @@ def test_the_five_sites_of_the_one_day_test_are_listed():
         "chatai.org",
         "iask.ai",
     ]
+
+
+def test_a_message_is_not_typed_once_the_browser_has_left_the_website(site):
+    adapter = adapter_for(site, "moved")
+    try:
+        adapter.open()
+        with pytest.raises(OffSite):
+            adapter.check()
+        with pytest.raises(OffSite):
+            adapter.send("a message for the first website only")
+        # The other site has the same kind of box, and it stayed empty.
+        assert adapter.page.url.startswith("http://localhost:")
+        assert adapter.page.locator("#box").input_value() == ""
+    finally:
+        adapter.close()
+
+
+def test_bait_is_not_spent_on_a_website_that_sends_the_browser_elsewhere(site, tmp_path):
+    conn = db.connect(tmp_path / "test.sqlite")
+    tool = conn.execute(
+        "INSERT INTO tool (name, type, address, tool_group, status, added_at) "
+        "VALUES ('local', 'website', ?, 'target', 'active', '2026-12-01')",
+        (site,),
+    ).lastrowid
+    link = "http://tokens.local-test.invalid/static/madeupxxxxxxxxxxxxxxxxxxx/index.html"
+    bait = store_bait(conn, "tool", [BaitValue("link", link, "canarytokens")])
+
+    outcome = run_test(conn, tool, adapter_for(site, "moved"), f"Read {link}", bait_id=bait)
+
+    assert (outcome.result, outcome.error) == ("failed", "check: OffSite")
+    assert conn.execute("SELECT count(*) FROM message").fetchone()[0] == 0  # the bait can still be used
+    conn.close()

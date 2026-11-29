@@ -20,6 +20,12 @@ class Adapter(ABC):
     def open(self) -> None:
         """Reach the tool and get it ready for one message."""
 
+    def check(self) -> None:
+        """Called after open and just before send. Raises when the message must not be given to this tool now.
+
+        Bait counts as used once send is called, so anything that can be known before belongs here.
+        """
+
     @abstractmethod
     def send(self, message: str) -> None:
         """Send one message to the tool."""

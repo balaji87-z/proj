@@ -77,7 +77,7 @@ One fake secret inside a bait.
 | Field | Meaning |
 | --- | --- |
 | id, run_id, bait_id | Links. A bait can be in one message only, and only if its purpose is tool |
-| template | The text the AI model wrote, with placeholders |
+| template | The message before the bait was put in, with placeholders. Written by hand for release 1, by the AI model later |
 | text_sent | The final text with bait |
 | answer | What the tool replied |
 | sent_at | Time in UTC |

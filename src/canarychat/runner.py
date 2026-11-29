@@ -4,31 +4,48 @@ Picks a tool, asks for bait and a message, calls the adapter and saves everythin
 (PRD R6, R8). The operating system's scheduler starts it once a day.
 
 So far it sends one message through an adapter, captures the traffic and records the run.
-Bait and saved messages come later.
+With bait, the message is saved with the run, and a message is refused before anything is opened
+unless it holds its own bait and no other: not another test's, and never the control or self-test bait.
 Run as a program, it checks the website adapters with a harmless question that holds no bait:
 
     uv run python -m canarychat.runner            # every site
     uv run python -m canarychat.runner deepai     # one site
+
+For the one-day test of release 1 it sends each website its own Canarytokens link, once:
+
+    uv run python -m canarychat.runner --plan                # says what would be sent; contacts nothing
+    uv run python -m canarychat.runner --send-bait deepai    # sends that website its own link
+    uv run python -m canarychat.runner --send-bait all       # every website, one after the other
 """
 
 import sqlite3
 import sys
 from collections.abc import Iterable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from canarychat import db
+from canarychat import canarytokens, db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
 from canarychat.capture import Capture, read_requests, save_requests, site_of
+from canarychat.messages import template_for, write_message
 from canarychat.owners import OwnerList, OwnerListError, label_flows
 
 CHECK_MESSAGE = "What is the capital of France? Answer in one short sentence."
+# Saved with a run whose traffic held bait that was not its own. The words are fixed: they hold no bait.
+ISOLATION_FAULT = "isolation: bait of another test was in the traffic"
 
 
 class DailyLimitReached(Exception):
     """The tool already got as many messages today as PRD R6 allows."""
+
+
+class BaitError(Exception):
+    """The message and the bait do not fit together, so nothing was opened or sent.
+
+    The text never quotes a bait value.
+    """
 
 
 @dataclass(frozen=True)
@@ -36,13 +53,51 @@ class Outcome:
     run_id: int
     result: str  # sent, failed or blocked
     error: str | None
-    answer: str | None
+    answer: str | None = field(repr=False)  # an answer can repeat the bait, so it is not shown when printed
     requests: int | None = None  # how many requests were captured; None without capture
     traffic: Path | None = None  # the file that holds the captured traffic
 
     @property
     def succeeded(self) -> bool:
         return self.result == "sent"
+
+
+def _marks(value: str) -> list[str]:
+    """The texts that give a bait value away: the value, and for a Canarytokens link also its token alone."""
+    token = canarytokens.token_of(value)
+    return [value, token] if token else [value]
+
+
+def check_bait_message(conn: sqlite3.Connection, bait_id: int | None, message: str) -> tuple[list[str], list[str]]:
+    """Make sure a message holds its own bait and no other. Returns the marks of its own bait and of all other bait.
+
+    BaitError when: the bait is not for a tool or was in a message before; the message lacks one of its
+    bait's values; or the message holds any part of another bait. That other bait may be another test's,
+    the self-test's or the control's. Without a bait ID the message must hold no bait at all.
+    """
+    own, other = [], []
+    purposes = {}
+    for row in conn.execute(
+        "SELECT bait.id, bait.purpose, bait_value.value FROM bait_value JOIN bait ON bait.id = bait_value.bait_id"
+    ):
+        purposes[row["id"]] = row["purpose"]
+        if row["id"] == bait_id:
+            if row["value"] not in message:
+                raise BaitError("the message does not hold the bait it is said to carry")
+            own += _marks(row["value"])
+        else:
+            if any(mark in message for mark in _marks(row["value"])):
+                raise BaitError(
+                    "the message holds CONTROL bait, which is sent to nobody" if row["purpose"] == "control"
+                    else "the message holds bait that is not its own"
+                )
+            other += _marks(row["value"])
+    if bait_id is not None:
+        if purposes.get(bait_id) != "tool":
+            raise BaitError("only bait made for a tool can be sent, and this is not such bait")
+        if conn.execute("SELECT 1 FROM message WHERE bait_id = ?", (bait_id,)).fetchone():
+            raise BaitError("this bait was in a message before; a bait is sent once")
+    return own, other
 
 
 def run_test(
@@ -53,6 +108,8 @@ def run_test(
     capture: Capture | None = None,
     search_for: Iterable[str] = (),
     owners: OwnerList | None = None,
+    bait_id: int | None = None,
+    template: str | None = None,
 ) -> Outcome:
     """Send one message to one tool and record in the run table whether it worked.
 
@@ -62,7 +119,16 @@ def run_test(
     For a website, each request is labelled first or third party, measured against the tool's address.
     owners is the ownership list. The owner of each host is stored where it can be verified: by the list,
     by the tool record, or by a check that a person recorded earlier (owners.py).
+
+    bait_id is the bait the message carries, and template the message before the bait was put in.
+    The message is checked first (check_bait_message); a message that fails is never sent and no run is recorded.
+    The message record is written just before the message is given to the adapter, so bait counts as used
+    from the moment it could have been typed, and the database refuses a second message for the same bait.
+    The traffic is searched for the message's own bait, and also for all other bait: other bait in it
+    is recorded as a fault of the run.
     """
+    own, other = check_bait_message(conn, bait_id, message)
+    search_for = list(search_for) or own
     started_at = db.utc_now()
     today = started_at[:10]
     runs_today = conn.execute(
@@ -83,10 +149,22 @@ def run_test(
             adapter.proxy = capture.start(f"run-{run_id}")
         step = "open"
         adapter.open()
+        step = "check"
+        adapter.check()
+        if bait_id is not None:
+            step = "save"
+            with conn:
+                message_id = conn.execute(
+                    "INSERT INTO message (run_id, bait_id, template, text_sent, sent_at) VALUES (?, ?, ?, ?, ?)",
+                    (run_id, bait_id, template or message, message, db.utc_now()),
+                ).lastrowid
         step = "send"
         adapter.send(message)
         step = "read"
         answer = adapter.read()
+        if bait_id is not None:
+            with conn:
+                conn.execute("UPDATE message SET answer = ? WHERE id = ?", (answer, message_id))
         result, error = "sent", None
     except Blocked as blocked:
         result, error = "blocked", f"{step}: {blocked}"
@@ -105,6 +183,9 @@ def run_test(
     if traffic:
         try:
             requests = save_requests(conn, run_id, read_requests(traffic, search_for, reference_website(conn, tool_id)))
+            if other and any(request.bait_seen for request in read_requests(traffic, other)):
+                # Each test runs in a new browser and its message was checked, so this should never happen.
+                error = error or ISOLATION_FAULT
         except Exception as failure:
             # The result stands: the message did or did not go out. The error says the traffic is missing.
             error = error or f"capture: {type(failure).__name__}"
@@ -140,7 +221,98 @@ def website_tool_id(conn: sqlite3.Connection, adapter) -> int:
         ).lastrowid
 
 
+def bait_plan(conn: sqlite3.Connection, entries, names: Iterable[str]) -> tuple[list[str], dict[str, canarytokens.SiteBait | str]]:
+    """What sending bait to these websites would do: what stops all of it, and per website its link or why not."""
+    blockers = canarytokens.sending_blockers(conn, entries)
+    sites: dict[str, canarytokens.SiteBait | str] = {}
+    for name in names:
+        try:
+            sites[name] = canarytokens.site_bait(conn, entries, name)
+        except canarytokens.SetupError as refused:
+            sites[name] = str(refused)
+    return blockers, sites
+
+
+def send_bait(
+    conn: sqlite3.Connection, name: str, bait: canarytokens.SiteBait, adapter: Adapter, capture: Capture,
+    owners: OwnerList | None = None,
+) -> Outcome:
+    """Send one website the message that holds its own link. The traffic is always captured."""
+    if bait.site != name:
+        raise BaitError("this link was made for another website")
+    template = template_for(list(SITES).index(name) if name in SITES else 0)
+    return run_test(
+        conn, website_tool_id(conn, adapter), adapter, write_message(template, bait.link),
+        capture=capture, owners=owners, bait_id=bait.bait_id, template=template,
+    )
+
+
+def _bait_command(send: bool, names: list[str]) -> int:
+    names = list(SITES) if names in ([], ["all"]) else names
+    unknown = [name for name in names if name not in SITES]
+    if unknown:
+        print(f"Unknown site: {', '.join(unknown)}. Known sites: {', '.join(SITES)}")
+        return 2
+    checked = canarytokens.review()
+    if not checked.ready:
+        print("The Canarytokens setup is not ready: uv run python -m canarychat.canarytokens check")
+        return 1
+    if not Path(db.DEFAULT_PATH).exists():
+        print("There is no database yet, so no link is stored: uv run python -m canarychat.canarytokens store")
+        return 1
+    conn = db.connect()
+    try:
+        blockers, sites = bait_plan(conn, checked.entries, names)
+        for blocker in blockers:
+            print(f"Nothing can be sent: {blocker}.")
+        for name, bait in sites.items():
+            state = f"cannot be sent ({bait})" if isinstance(bait, str) else "its own link is stored and was never sent"
+            print(f"  {name}: {state}")
+        if not send:
+            print("This was the plan only. Nothing was opened and nothing was sent.")
+            return 1 if blockers or any(isinstance(bait, str) for bait in sites.values()) else 0
+        if blockers:
+            return 1
+        try:
+            owners = OwnerList.load()
+        except OwnerListError:
+            owners = None
+            print("No ownership list, so owners stay unknown. To get it: uv run python -m canarychat.owners fetch")
+        not_succeeded = 0
+        for name, bait in sites.items():
+            if isinstance(bait, str):
+                not_succeeded += 1
+                continue
+            try:
+                outcome = send_bait(conn, name, bait, SITES[name](), Capture(), owners)
+            except (DailyLimitReached, BaitError) as refused:
+                not_succeeded += 1
+                print(f"{name}: nothing sent ({refused})")
+                continue
+            not_succeeded += not outcome.succeeded or bool(outcome.error)
+            # The answer is not printed: it can repeat the link.
+            print(f"{name}: run {outcome.run_id}, {outcome.result}" + (f" ({outcome.error})" if outcome.error else ""))
+            seen_by = sorted({
+                f"{row['host']} ({row['party'] or 'no'} party, {row['host_owner'] or 'owner unknown'})"
+                for row in conn.execute(
+                    "SELECT host, party, host_owner FROM capture_flow WHERE run_id = ? AND bait_seen = 1", (outcome.run_id,)
+                )
+            })
+            print(f"    {outcome.requests or 0} requests captured; the link was seen going to: {', '.join(seen_by) or 'no host'}")
+            if outcome.error == ISOLATION_FAULT:
+                print("STOPPED: bait of another test was in this run's traffic. Nothing more is sent until the cause is found.")
+                return 1
+        return 1 if not_succeeded else 0
+    finally:
+        conn.close()
+
+
 def main(names: list[str]) -> int:
+    if names[:1] in (["--plan"], ["--send-bait"]):
+        if names == ["--send-bait"]:
+            print("Name the websites to send bait to, or all: uv run python -m canarychat.runner --send-bait deepai")
+            return 2
+        return _bait_command(names[0] == "--send-bait", names[1:])
     unknown = [name for name in names if name not in SITES]
     if unknown:
         print(f"Unknown site: {', '.join(unknown)}. Known sites: {', '.join(SITES)}")

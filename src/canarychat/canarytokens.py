@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 from canarychat import db
 from canarychat.adapters.sites import SITES
 from canarychat.bait import BaitValue, store_bait
-from canarychat.classifier import SELF_TEST_WAIT
+from canarychat.classifier import SELF_TEST_WAIT, control_status
 from canarychat.receivers import Alert, record_event, self_test_status
 
 SETUP_PATH = Path("data") / "canarytokens.toml"
@@ -560,6 +560,88 @@ def _self_test_command(path: Path) -> int:
         return 1
     print(f"Receiver self-test of {done.stored_at[:10]}: {day.state}. Keep the saved email; it is the raw record.")
     return 0
+
+
+def token_of(link: str) -> str | None:
+    """The Canarytokens token inside a link, or None when it holds none or more than one.
+
+    The words around the token can be changed freely, so the token is what gives a link away.
+    """
+    try:
+        tokens = [part for part in urlsplit(link).path.split("/") if _TOKEN.fullmatch(part)]
+    except ValueError:
+        return None
+    return tokens[0] if len(tokens) == 1 else None
+
+
+@dataclass(frozen=True)
+class SiteBait:
+    """The one link that may go into a message to one website."""
+
+    site: str
+    bait_id: int
+    link: str = field(repr=False)
+
+
+def _stored_as(conn: sqlite3.Connection, entry: Entry) -> sqlite3.Row | None:
+    """The bait this entry's link is stored as, if it is stored for the entry's own purpose."""
+    return conn.execute(
+        "SELECT bait.id, bait.retired_at FROM bait_value JOIN bait ON bait.id = bait_value.bait_id "
+        "WHERE bait_value.value = ? AND bait_value.kind = 'link' AND bait_value.receiver = ? AND bait.purpose = ?",
+        (entry.link, RECEIVER, entry.purpose),
+    ).fetchone()
+
+
+def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list[str]:
+    """Why no bait may be sent to any website now. An empty list means it may.
+
+    Bait goes out only when all seven links are stored, the control bait has never fired, and the
+    self-test link has its alarm recorded: without that, nothing shows that an alarm would reach us.
+    """
+    entries = list(entries)
+    blockers = []
+    stored = {entry.name: _stored_as(conn, entry) for entry in entries}
+    missing = [name for name in ("control", "self_test") if name not in stored]
+    if missing or sum(entry.purpose == "tool" for entry in entries) != TOOL_LINKS:
+        blockers.append("the setup does not hold 5 website links, 1 control link and 1 self-test link")
+    not_stored = [name for name, row in stored.items() if row is None]
+    if not_stored:
+        blockers.append(f"not stored as bait yet: {', '.join(not_stored)}; run: uv run python -m canarychat.canarytokens store")
+    if not control_status(conn).ok:
+        blockers.append("a control alarm is recorded, so our own store may have got out; nothing is sent until the cause is found")
+    self_test = stored.get("self_test")
+    if self_test is not None:
+        alarms = conn.execute(
+            "SELECT count(*) FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
+            "WHERE bait_value.bait_id = ? AND canary_event.class = 'self_test'",
+            (self_test["id"],),
+        ).fetchone()[0]
+        if not alarms:
+            blockers.append(
+                "the alarm of the self-test link is not recorded, so nothing shows that an alarm would reach us "
+                "(CANARYTOKENS-SETUP.md step 5)"
+            )
+    return blockers
+
+
+def site_bait(conn: sqlite3.Connection, entries: Iterable[Entry], site: str) -> SiteBait:
+    """The link for one website: the tool.<site> entry of the setup file, and no other.
+
+    SetupError unless that entry exists, is stored as bait for a tool, and has never been in a message.
+    The control link and the self-test link can never be returned: they are not entries for a website.
+    """
+    entry = next((entry for entry in entries if entry.purpose == "tool" and entry.site == site), None)
+    if entry is None:
+        raise SetupError([f"the setup file has no link for the website {site}"])
+    stored = _stored_as(conn, entry)
+    if stored is None:
+        raise SetupError([f"{entry.name}: its link is not stored as bait for a website; run store"])
+    if stored["retired_at"]:
+        raise SetupError([f"{entry.name}: its link was retired on {stored['retired_at']}"])
+    used = conn.execute("SELECT run_id FROM message WHERE bait_id = ?", (stored["id"],)).fetchone()
+    if used:
+        raise SetupError([f"{entry.name}: its link was already used in run {used['run_id']}; a link goes into one message only"])
+    return SiteBait(site, stored["id"], entry.link)
 
 
 def _print_review(checked: Review, path: Path) -> None:

@@ -1,7 +1,7 @@
 # Canarytokens setup for release 1
 
 Last updated 2026-11-29. This is the setup for steps 1 and 2 of release 1 in [ROADMAP.md](ROADMAP.md).
-Status: prepared, not carried out. No link has been made, no bait has been sent and no website has been contacted. Every step below has a command, the recording of the self-test alert included.
+Status: prepared, not carried out. No link has been made, no bait has been sent and no website has been contacted. Every step below has a command, the sending included. The sending was tried only with stand-in websites on this machine.
 
 ## 1. What is set up
 
@@ -30,14 +30,14 @@ A link proves something only while it exists in exactly the places we know about
 3. Never give a link to an AI assistant, and that includes one that helps with this project. What the commands below print holds no link, so that output can be shared.
 4. Copy a link with the copy button on the Canarytokens page, and paste it straight into the file, in a plain text editor.
 5. Never open the control link. Not even once, to try it.
-6. Never open a website link. It goes into one message, later.
+6. Never open a website link, and never paste one anywhere. The runner puts it into one message in step 7.
 7. Open the self-test link once, yourself, and only in step 5.
 8. No screenshot of a page that shows a link. Keep the project folder out of folders that sync to a cloud.
 9. After the last paste, copy some other text, so that no link stays on the clipboard.
 
 ## 4. Steps
 
-No command here uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens.
+No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens. Step 7 is the one that contacts the websites.
 
 1. Write the empty file:
 
@@ -103,6 +103,33 @@ No command here uses the internet. Only you do, in steps 2 and 5, and only with 
 
 6. The control link needs nothing from you, ever. If an email with the memo `cc-r1-control` arrives, stop and do not send or publish anything (EVIDENCE-RULES.md section 4, check 2).
 
+7. Send each website its own link (step 3 of release 1). This is the only step that contacts the five websites, and a link that was sent cannot be taken back. First look at the plan, which contacts nothing:
+
+   ```
+   uv run python -m canarychat.runner --plan
+   ```
+
+   It says what stops the sending, if anything, and for each website whether its link is stored and unused. Then send to one website, or to all five one after the other:
+
+   ```
+   uv run python -m canarychat.runner --send-bait deepai
+   uv run python -m canarychat.runner --send-bait all
+   ```
+
+   For each website the runner opens a new browser with traffic capture on, types one hand-written message that holds that website's link, reads the answer, and saves the message, the answer and the traffic with the run. It prints the run, the result and the hosts the link was seen going to. It never prints a link or an answer.
+
+   What keeps the links apart:
+
+   - Nothing is sent until all seven links are stored, the self-test alarm is recorded (step 5) and no control alarm exists.
+   - A website gets the link of its own entry in the file and no other. The control link and the self-test link are not entries for a website, so they cannot be picked.
+   - Before any browser opens, the message is checked: it must hold its own link, and no part of any other stored link. A message with the control link is refused by name, and the database refuses it as well.
+   - A link goes into one message only. A second try is refused, by the runner and by the database.
+   - A link counts as used from the moment it could have been typed. If the website fails before that (it does not load, shows a bot check, or sends the browser to another site), its link stays unused and can be tried again.
+   - The browser does not type once it has left the tested website.
+   - After each run, its traffic is searched for every other link. A find is recorded as a fault of the run and stops the sending.
+
+   Afterwards, `uv run python -m canarychat.reports` shows the tests and where the links were seen going.
+
 ## 5. What the check refuses
 
 | The check says | What to do |
@@ -143,6 +170,5 @@ The command cannot prove that an email came from Canarytokens. It trusts the sav
 
 ## 7. Not built yet
 
-- Sending the website links (step 3 of release 1). The runner cannot put bait into a message yet.
 - Recording an alert for the control link or for a website link. The self-test command refuses both and says which of the two it is.
 - Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand.

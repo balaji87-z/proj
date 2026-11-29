@@ -145,6 +145,9 @@ def _tests(conn, until):
                 notes.append("its bait counts as used")
         else:
             notes = []
+            if row["error"]:
+                # The message went out, but something about the run is wrong, such as other bait in its traffic.
+                notes.append(row["error"])
             if not row["messages"]:
                 notes.append("no bait was sent (a check of the adapter only)")
             if row["type"] in TRAFFIC_TYPES:
