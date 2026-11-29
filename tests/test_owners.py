@@ -2,12 +2,17 @@
 
 import hashlib
 import json
+import sqlite3
 import stat
+from pathlib import Path
 
 import pytest
 
 from canarychat import db, owners
-from canarychat.owners import Labelled, OwnerList, OwnerListError, fetch, identify, label_flows
+from canarychat.owners import (
+    Labelled, OwnerList, OwnerListError, current_checks, fetch, identify, label_flows, manual_check, record_owner,
+    withdraw_owner,
+)
 
 ENTITY_MAP = {
     "Example Ads Ltd": {
@@ -130,21 +135,30 @@ def add_tool(conn, address=SITE, type="website", operator=None):
         ).lastrowid
 
 
-def add_run(conn, tool, hosts, owner=None):
+def add_run(conn, tool, hosts):
     with conn:
         run = conn.execute(
             "INSERT INTO run (tool_id, started_at, adapter, adapter_version) VALUES (?, ?, 'local', '1')",
             (tool, db.utc_now()),
         ).lastrowid
         conn.executemany(
-            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, raw_ref) VALUES (?, ?, 'GET', ?, '/', ?, 'flows/1')",
-            [(run, db.utc_now(), host, owner) for host in hosts],
+            "INSERT INTO capture_flow (run_id, time, method, host, path, raw_ref) VALUES (?, ?, 'GET', ?, '/', 'flows/1')",
+            [(run, db.utc_now(), host) for host in hosts],
         )
     return run
 
 
 def stored(conn, run=None):
     rows = conn.execute("SELECT host, host_owner FROM capture_flow WHERE ? IS NULL OR run_id = ? ORDER BY id", (run, run))
+    return [tuple(row) for row in rows]
+
+
+def checks_behind(conn):
+    """For each stored request: host, owner, and how and where the owner was verified."""
+    rows = conn.execute(
+        "SELECT flow.host, flow.host_owner, owner_check.method, owner_check.source, owner_check.site "
+        "FROM capture_flow AS flow LEFT JOIN owner_check ON owner_check.id = flow.owner_check_id ORDER BY flow.id"
+    )
     return [tuple(row) for row in rows]
 
 
@@ -166,14 +180,155 @@ def test_stored_requests_get_an_owner_where_one_can_be_verified(conn):
 
 
 def test_an_owner_that_is_already_stored_is_never_changed(conn):
-    run = add_run(conn, add_tool(conn), ["px.ads.example"], owner="Named By A Person")
+    run = add_run(conn, add_tool(conn), ["px.ads.example"])
+    assert label_flows(conn, LIST) == Labelled(known=1, unknown=0)
     add_run(conn, add_tool(conn), ["px.ads.example"])
 
-    assert label_flows(conn, LIST) == Labelled(known=1, unknown=0)
-    assert label_flows(conn, OwnerList({"ads.example": "Somebody Else"})) == Labelled(known=0, unknown=0)
+    assert label_flows(conn, OwnerList({"ads.example": "Somebody Else"})) == Labelled(known=1, unknown=0)
+    assert label_flows(conn, OwnerList({"ads.example": "A Third Name"})) == Labelled(known=0, unknown=0)
 
-    assert stored(conn) == [("px.ads.example", "Named By A Person"), ("px.ads.example", "Example Ads Ltd")]
-    assert stored(conn, run) == [("px.ads.example", "Named By A Person")]
+    assert stored(conn) == [("px.ads.example", "Example Ads Ltd"), ("px.ads.example", "Somebody Else")]
+    assert stored(conn, run) == [("px.ads.example", "Example Ads Ltd")]
+
+
+def test_every_stored_owner_carries_how_and_where_it_was_verified(conn):
+    tool = add_tool(conn, operator="Chat Operator Pvt")
+    add_run(conn, tool, ["px.ads.example", "www.chat.example", "tracker.invalid"])
+    add_run(conn, tool, ["eu.px.ads.example"])
+    record_owner(conn, "cdn.unlisted.example", "Unlisted Media BV", "https://unlisted.example/imprint, read 2026-12-02")
+    add_run(conn, tool, ["cdn.unlisted.example"])
+    listed = OwnerList.parse(json.dumps({"Example Ads Ltd": {"properties": ["ads.example"]}}))
+
+    label_flows(conn, listed)
+
+    list_source = f"DuckDuckGo Tracker Radar entity map, SHA-256 {hashlib.sha256(json.dumps({'Example Ads Ltd': {'properties': ['ads.example']}}).encode()).hexdigest()}"
+    assert checks_behind(conn) == [
+        ("px.ads.example", "Example Ads Ltd", "list", list_source, "ads.example"),
+        ("www.chat.example", "Chat Operator Pvt", "tool_record", f"the operator named in the record of tool {tool}", "chat.example"),
+        ("tracker.invalid", None, None, None, None),
+        ("eu.px.ads.example", "Example Ads Ltd", "list", list_source, "ads.example"),
+        ("cdn.unlisted.example", "Unlisted Media BV", "manual", "https://unlisted.example/imprint, read 2026-12-02", "unlisted.example"),
+    ]
+    # One check serves every request it covers; another copy of the list is another check.
+    assert conn.execute("SELECT count(*) FROM owner_check").fetchone()[0] == 3
+    add_run(conn, tool, ["px.ads.example"])
+    label_flows(conn, OwnerList.parse(json.dumps({"Example Ads Ltd": {"properties": ["ads.example", "more.example"]}})))
+    assert conn.execute("SELECT count(*) FROM owner_check WHERE method = 'list'").fetchone()[0] == 2
+
+
+def test_a_person_records_the_owner_of_a_site_the_list_does_not_know(conn):
+    tool = add_tool(conn)
+    run = add_run(conn, tool, ["a.unlisted.example", "b.unlisted.example", "px.ads.example", "tracker.invalid"])
+    assert label_flows(conn, LIST) == Labelled(known=1, unknown=3)
+
+    check = record_owner(conn, "https://A.Unlisted.Example/path", " Unlisted Media BV ", " its legal notice ", LIST, checked_at="2026-12-02T10:00:00.000Z")
+
+    assert manual_check(conn, "unlisted.example") == (check, "unlisted.example", "Unlisted Media BV", "manual", "its legal notice", "2026-12-02T10:00:00.000Z")
+    assert stored(conn, run)[0] == ("a.unlisted.example", None)  # recording alone changes no request
+    assert label_flows(conn, LIST) == Labelled(known=2, unknown=1)
+    assert stored(conn, run) == [
+        ("a.unlisted.example", "Unlisted Media BV"),
+        ("b.unlisted.example", "Unlisted Media BV"),
+        ("px.ads.example", "Example Ads Ltd"),
+        ("tracker.invalid", None),
+    ]
+
+
+@pytest.mark.parametrize("host, owner, source, refusal", [
+    ("unlisted.example", "Unlisted Media BV", "", "only with the source"),
+    ("unlisted.example", "Unlisted Media BV", "   ", "only with the source"),
+    ("unlisted.example", " ", "its legal notice", "no owner"),
+    ("", "Unlisted Media BV", "its legal notice", "no host name"),
+    ("https://", "Unlisted Media BV", "its legal notice", "no host name"),
+    ("px.ads.example", "Somebody Else", "its legal notice", "the ownership list already names the owner of ads.example: Example Ads Ltd"),
+])
+def test_an_owner_without_a_source_or_for_a_listed_site_is_not_recorded(conn, host, owner, source, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        record_owner(conn, host, owner, source, LIST)
+    assert conn.execute("SELECT count(*) FROM owner_check").fetchone()[0] == 0
+
+
+def test_the_list_and_the_tool_record_go_before_a_persons_check(conn):
+    tool = add_tool(conn, operator="Chat Operator Pvt")
+    record_owner(conn, "ads.example", "Named By A Person", "its legal notice")  # recorded while no list was at hand
+    record_owner(conn, "chat.example", "Named By A Person", "its legal notice")
+    add_run(conn, tool, ["px.ads.example", "www.chat.example"])
+
+    label_flows(conn, LIST)
+
+    assert [row[1:3] for row in checks_behind(conn)] == [("Example Ads Ltd", "list"), ("Example Chat GmbH", "list")]
+    add_run(conn, tool, ["px.ads.example", "www.chat.example"])
+    label_flows(conn, None)
+    assert [row[1:3] for row in checks_behind(conn)][2:] == [("Named By A Person", "manual"), ("Chat Operator Pvt", "tool_record")]
+
+
+def test_a_second_check_replaces_the_first_and_the_stored_requests_follow(conn):
+    run = add_run(conn, add_tool(conn), ["a.unlisted.example"])
+    first = record_owner(conn, "unlisted.example", "Unlisted Media BV", "its legal notice")
+    label_flows(conn, None)
+
+    assert record_owner(conn, "a.unlisted.example", "Unlisted Media BV", "its legal notice") == first  # nothing new
+    second = record_owner(conn, "unlisted.example", "Unlisted Media Holding BV", "the company register, number 12345")
+
+    assert manual_check(conn, "unlisted.example").id == second
+    assert conn.execute("SELECT replaces_id FROM owner_check WHERE id = ?", (second,)).fetchone()[0] == first
+    # The request keeps what was written, and reads as the corrected owner through its check.
+    assert stored(conn, run) == [("a.unlisted.example", "Unlisted Media BV")]
+    flow_check = conn.execute("SELECT owner_check_id FROM capture_flow").fetchone()[0]
+    assert flow_check == first
+    assert current_checks(conn)[flow_check][1:5] == ("unlisted.example", "Unlisted Media Holding BV", "manual", "the company register, number 12345")
+    add_run(conn, add_tool(conn), ["b.unlisted.example"])
+    label_flows(conn, None)
+    assert stored(conn)[-1] == ("b.unlisted.example", "Unlisted Media Holding BV")
+
+
+def test_a_check_that_is_taken_back_makes_the_owner_unknown_again(conn):
+    add_run(conn, add_tool(conn), ["a.unlisted.example"])
+    first = record_owner(conn, "unlisted.example", "Unlisted Media BV", "its legal notice", checked_at="2026-12-02T10:00:00.000Z")
+    label_flows(conn, None)
+
+    with pytest.raises(ValueError, match="only with a reason"):
+        withdraw_owner(conn, "unlisted.example", " ")
+    with pytest.raises(ValueError, match="no owner recorded by a person is in place for other.example"):
+        withdraw_owner(conn, "www.other.example", "a mistake")
+    taken_back = withdraw_owner(conn, "a.unlisted.example", "the notice names another company", checked_at="2026-12-03T10:00:00.000Z")
+
+    assert manual_check(conn, "unlisted.example")[:5] == (taken_back, "unlisted.example", None, "manual", "the notice names another company")
+    assert current_checks(conn)[first].owner is None
+    assert current_checks(conn, until="2026-12-02T23:00:00.000Z")[first].owner == "Unlisted Media BV"
+    assert current_checks(conn, until="2026-12-01T00:00:00.000Z") == {}
+    with pytest.raises(ValueError, match="no owner recorded by a person is in place"):
+        withdraw_owner(conn, "unlisted.example", "again")
+    add_run(conn, add_tool(conn), ["b.unlisted.example"])
+    assert label_flows(conn, None) == Labelled(known=0, unknown=1)
+    # A new check after that stands for the earlier requests too.
+    again = record_owner(conn, "unlisted.example", "Other Media BV", "the company register")
+    assert conn.execute("SELECT replaces_id FROM owner_check WHERE id = ?", (again,)).fetchone()[0] == taken_back
+    assert current_checks(conn)[first].owner == "Other Media BV"
+
+
+def test_a_name_that_was_stored_without_a_check_gets_one_only_if_the_same_name_is_found_again(conn, tmp_path):
+    old = sqlite3.connect(tmp_path / "old.sqlite")
+    old.executescript((Path(__file__).parent / "schema-v1.sql").read_text())
+    old.execute("INSERT INTO tool (name, type, address, tool_group, status, added_at) VALUES ('n', 'website', 'https://chat.example', 'target', 'active', '2026-12-01')")
+    old.execute("INSERT INTO run (tool_id, started_at, adapter, adapter_version) VALUES (1, ?, 'web', '1')", (db.utc_now(),))
+    for host, owner in (("px.ads.example", "Example Ads Ltd"), ("px.ads.example", "Somebody Else"), ("tracker.invalid", "A Guess")):
+        old.execute(
+            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, raw_ref) VALUES (1, ?, 'GET', ?, '/', ?, 'r')",
+            (db.utc_now(), host, owner),
+        )
+    old.commit()
+    old.close()
+    updated = db.connect(tmp_path / "old.sqlite")
+
+    assert label_flows(updated, LIST) == Labelled(known=1, unknown=2)
+
+    assert [row[:3] for row in checks_behind(updated)] == [
+        ("px.ads.example", "Example Ads Ltd", "list"),
+        ("px.ads.example", "Somebody Else", None),
+        ("tracker.invalid", "A Guess", None),
+    ]
+    updated.close()
 
 
 def test_only_the_given_run_is_labelled_and_a_later_list_fills_what_was_unknown(conn):
@@ -252,5 +407,21 @@ def test_the_label_command_fills_in_the_stored_requests(tmp_path, monkeypatch, c
     assert owners.main(["label"]) == 0
     assert "1 stored requests now have an owner; for 1 the owner is unknown" in capsys.readouterr().out
     assert stored(conn) == [("px.ads.example", "Example Ads Ltd"), ("tracker.invalid", None)]
+    for wrong in ([], ["fetch", "extra"], ["record", "tracker.invalid", "Example Tracker Ltd"], ["withdraw", "tracker.invalid"], ["label", "x"]):
+        assert owners.main(wrong) == 2
+    assert "Usage:" in capsys.readouterr().out
+
+    assert owners.main(["record", "px.ads.example", "Somebody Else", "its legal notice"]) == 1
+    assert "Not recorded: the ownership list already names the owner of ads.example" in capsys.readouterr().out
+    assert owners.main(["record", "tracker.invalid", "Example Tracker Ltd", ""]) == 1
+    assert owners.main(["record", "www.tracker.invalid", "Example Tracker Ltd", "its legal notice"]) == 0
+    said = capsys.readouterr().out
+    assert "tracker.invalid is owned by Example Tracker Ltd. Source: its legal notice" in said
+    assert "1 stored requests now have an owner; for 0 the owner is unknown" in said
+    assert checks_behind(conn)[1] == ("tracker.invalid", "Example Tracker Ltd", "manual", "its legal notice", "tracker.invalid")
+
+    assert owners.main(["withdraw", "tracker.invalid", "the notice names another company"]) == 0
+    assert "the owner of tracker.invalid is unknown again. Reason: the notice names another company" in capsys.readouterr().out
+    assert owners.main(["withdraw", "tracker.invalid", "again"]) == 1
+    assert manual_check(conn, "tracker.invalid").owner is None
     conn.close()
-    assert owners.main([]) == 2 and owners.main(["fetch", "extra"]) == 2

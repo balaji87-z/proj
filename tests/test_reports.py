@@ -1,13 +1,17 @@
 """The experiment report, built from made-up local records. Nothing is sent anywhere."""
 
 import re
+import sqlite3
 import stat
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from canarychat import db
 from canarychat.bait import BaitValue, store_bait
+from canarychat.capture import site_of
+from canarychat.owners import OwnerList, label_flows, record_owner, withdraw_owner
 from canarychat.receivers import Alert, record_event
 from canarychat.reports import build_report, write_report
 
@@ -58,11 +62,19 @@ def add_bait_message(conn, run, tag, minutes=0, days=0):
 
 
 def add_flow(conn, run, host, party="third", owner="Example Ads Ltd", bait_seen=1, tag="x"):
+    """A stored request. An owner is stored the way the ownership list would give it, with the check behind it."""
     with conn:
+        check = None
+        if owner:
+            fields = (site_of(host), owner, "list", "a made-up ownership list")
+            found = conn.execute("SELECT id FROM owner_check WHERE (site, owner, method, source) = (?, ?, ?, ?)", fields).fetchone()
+            check = found[0] if found else conn.execute(
+                "INSERT INTO owner_check (site, owner, method, source, checked_at) VALUES (?, ?, ?, ?, ?)", (*fields, at(-60))
+            ).lastrowid
         conn.execute(
-            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, party, bait_seen, bait_encoding, raw_ref) "
-            "VALUES (?, (SELECT started_at FROM run WHERE id = ?), 'POST', ?, ?, ?, ?, ?, 'plain', 'flows/1')",
-            (run, run, host, f"{SECRET_PATH}{tag}", owner, party, bait_seen),
+            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, owner_check_id, party, bait_seen, bait_encoding, raw_ref) "
+            "VALUES (?, (SELECT started_at FROM run WHERE id = ?), 'POST', ?, ?, ?, ?, ?, ?, 'plain', 'flows/1')",
+            (run, run, host, f"{SECRET_PATH}{tag}", owner, check, party, bait_seen),
         )
 
 
@@ -160,10 +172,10 @@ def test_bait_in_third_party_traffic_is_verified_only_after_two_runs(conn):
     twice = build_report(conn, now=at(5, days=1))
 
     assert count(once, "Verified evidence") == 0
-    assert "track.ads.invalid (Example Ads Ltd) in 1 run(s)" in section(once, 4)
+    assert "track.ads.invalid (Example Ads Ltd, named by the ownership list) in 1 run(s)" in section(once, 4)
     assert "seen in 1 run; 2 separate runs are needed" in section(once, 4)
     assert count(twice, "Verified evidence") == 1
-    assert "| Traffic | alpha-chat | The bait was seen in traffic from our test browser to track.ads.invalid (Example Ads Ltd) in 2 run(s) |" in section(twice, 3)
+    assert "| Traffic | alpha-chat | The bait was seen in traffic from our test browser to track.ads.invalid (Example Ads Ltd, named by the ownership list) in 2 run(s) |" in section(twice, 3)
     assert "None." in section(twice, 4)
 
 
@@ -203,8 +215,8 @@ def test_traffic_to_a_second_site_of_the_tools_own_owner_is_not_verified(conn, o
 
     report = build_report(conn, now=at(5, days=1))
 
-    assert count(report, "Verified evidence") == 1 and "track.ads.invalid (Example Ads Ltd) in 2 run(s)" in section(report, 3)
-    assert f"alpha-static.invalid ({second_site_owner}) in 2 run(s)" in section(report, 4)
+    assert count(report, "Verified evidence") == 1 and "track.ads.invalid (Example Ads Ltd, named by the ownership list) in 2 run(s)" in section(report, 3)
+    assert f"alpha-static.invalid ({second_site_owner}, named by the ownership list) in 2 run(s)" in section(report, 4)
     assert "this host has the same owner as the tool, so it does not show another company" in section(report, 4)
     assert "alpha-static" not in section(report, 3)
 
@@ -235,6 +247,101 @@ def test_the_report_lists_who_each_tools_requests_went_to_and_says_unknown_where
     # A request the report's date does not reach yet is left out.
     assert "| alpha-chat | 1 | 1 | 6 |" in section(build_report(conn, now=at(5)), 7)
     assert count(build_report(conn, now=at(5, days=1)), "Verified evidence") == 0
+
+
+def two_runs_with_bait_going_to(conn, host):
+    """Two complete tests of one tool in which the bait went to this host, whose owner nobody has verified yet."""
+    tool = add_tool(conn, "alpha-chat")
+    for index in range(2):
+        run = full_test(conn, tool, f"a{index}", days=index)
+        add_flow(conn, run, host, party="third", owner=None)
+    return tool
+
+
+def test_an_owner_that_a_person_recorded_with_its_source_counts_and_is_shown_as_such(conn):
+    two_runs_with_bait_going_to(conn, "px.unlisted.invalid")
+    before = build_report(conn, now=at(5, days=1))
+
+    record_owner(conn, "unlisted.invalid", "Unlisted Media BV", "its legal notice, read 2026-12-04", checked_at=at(2, days=1))
+    label_flows(conn, None)
+    after = build_report(conn, now=at(5, days=1))
+
+    assert count(before, "Verified evidence") == 0 and "px.unlisted.invalid (owner unknown) in 2 run(s)" in section(before, 4)
+    assert count(after, "Verified evidence") == 1
+    assert "px.unlisted.invalid (Unlisted Media BV, checked by a person) in 2 run(s)" in section(after, 3)
+    assert "| unlisted.invalid | Unlisted Media BV | its legal notice, read 2026-12-04 | 2026-12-04T12:02:00.000Z |" in section(after, 7)
+    assert "| alpha-chat | 2 | 2 | 2 | Unlisted Media BV | 0 |" in section(after, 7)
+    # A report as of a time before the person's check does not know the owner yet.
+    earlier = build_report(conn, now=at(1, days=1))
+    assert count(earlier, "Verified evidence") == 0 and "px.unlisted.invalid (owner unknown)" in section(earlier, 4)
+    assert "Unlisted Media BV" not in earlier
+
+
+def test_an_owner_whose_check_was_taken_back_is_unknown_again_and_counts_for_nothing(conn):
+    two_runs_with_bait_going_to(conn, "px.unlisted.invalid")
+    record_owner(conn, "unlisted.invalid", "Unlisted Media BV", "its legal notice", checked_at=at(2, days=1))
+    label_flows(conn, None)
+
+    withdraw_owner(conn, "unlisted.invalid", "the notice names another company", checked_at=at(3, days=1))
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert "px.unlisted.invalid (owner unknown) in 2 run(s)" in section(report, 4)
+    assert "the check that named the owner of this host was taken back" in section(report, 4)
+    assert "Unlisted Media BV" not in report
+    assert "| alpha-chat | 2 | 2 | 2 | none | 1: unlisted.invalid |" in section(report, 7)
+    assert count(build_report(conn, now=at(2, days=1)), "Verified evidence") == 1  # as it stood before that
+
+
+def test_a_corrected_owner_is_shown_for_the_runs_before_and_after_the_correction_alike(conn):
+    tool = add_tool(conn, "alpha-chat")
+    first = full_test(conn, tool, "a0")
+    add_flow(conn, first, "px.unlisted.invalid", owner=None)
+    record_owner(conn, "unlisted.invalid", "Unlisted Media BV", "its legal notice", checked_at=at(2))
+    label_flows(conn, None)
+    record_owner(conn, "unlisted.invalid", "Unlisted Media Holding BV", "the company register", checked_at=at(3))
+    second = full_test(conn, tool, "a1", days=1)
+    add_flow(conn, second, "px.unlisted.invalid", owner=None)
+    label_flows(conn, None)
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert [tuple(row) for row in conn.execute("SELECT DISTINCT host_owner FROM capture_flow WHERE host = 'px.unlisted.invalid' ORDER BY 1")] == [
+        ("Unlisted Media BV",), ("Unlisted Media Holding BV",),
+    ]
+    assert count(report, "Verified evidence") == 1
+    assert "px.unlisted.invalid (Unlisted Media Holding BV, checked by a person) in 2 run(s)" in section(report, 3)
+    assert "Unlisted Media BV" not in report
+
+
+def test_a_name_stored_without_a_record_of_how_it_was_verified_never_counts(conn, tmp_path):
+    """A database from before checks existed can hold such names. Nothing can write one now."""
+    old = sqlite3.connect(tmp_path / "old.sqlite")
+    old.executescript((Path(__file__).parent / "schema-v1.sql").read_text())
+    old.execute("INSERT INTO tool (name, type, address, tool_group, status, added_at) VALUES ('alpha-chat', 'website', 'https://alpha-chat.invalid', 'target', 'active', '2026-12-01')")
+    for index in range(2):
+        old.execute("INSERT INTO run (tool_id, started_at, finished_at, adapter, adapter_version, result) VALUES (1, ?, ?, 'x', '1', 'sent')", (at(days=index), at(1, days=index)))
+        old.execute(
+            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, party, bait_seen, raw_ref) VALUES (?, ?, 'POST', 'track.ads.invalid', '/', 'Example Ads Ltd', 'third', 1, 'r')",
+            (index + 1, at(days=index)),
+        )
+    old.commit()
+    old.close()
+    updated = db.connect(tmp_path / "old.sqlite")
+
+    report = build_report(updated, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 0
+    assert "track.ads.invalid (owner unknown) in 2 run(s)" in section(report, 4)
+    assert "a name is stored for the owner of this host without a record of how it was verified" in section(report, 4)
+    assert "Example Ads Ltd" not in report
+    assert "| alpha-chat | 2 | 0 | 2 | none | 1: ads.invalid |" in section(report, 7)
+    # The same name from the list gives it the missing check; then it counts.
+    label_flows(updated, OwnerList({"ads.invalid": "Example Ads Ltd"}))
+    assert count(build_report(updated), "Verified evidence") == 1
+    with pytest.raises(sqlite3.IntegrityError, match="together with the check"):
+        updated.execute("INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, raw_ref) VALUES (1, ?, 'GET', 'h', '/', 'A Guess', 'r')", (at(),))
+    updated.close()
 
 
 def test_without_traffic_the_report_says_so(conn):

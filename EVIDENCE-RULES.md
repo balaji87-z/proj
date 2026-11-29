@@ -53,7 +53,7 @@ The board date is 7 days plus one waiting period before today. The 7 days are fo
 "Prompts retained" does not claim that a person read the message. Model providers' own crawlers also open links days later (RESEARCH.md section 3). The claim is only that the message was kept and that something opened the link.
 
 "Shares prompts" covers only what leaves our test browser: analytics, advertising, session recording, or a model provider that the page calls directly. A wrapper tool that passes the message on from its own server gets no "Shares prompts" result for that, because it cannot be seen.
-The owner of a domain is taken from the ownership list (DuckDuckGo Tracker Radar) or from the tool record, and a person confirms it before the claim. A domain whose owner is unknown, or is the tool's own operator, supports no "Shares prompts" result.
+The owner of a domain is taken from the ownership list (DuckDuckGo Tracker Radar), from the tool record, or from a check that a person recorded together with the source that verified it. A person confirms the owner before the claim. A domain whose owner is unknown, has no record of how it was verified, was taken back, or is the tool's own operator, supports no "Shares prompts" result.
 "Shares prompts" is not always wrong-doing. The claim is only that the user's message reaches that other company, and whether the tool tells its users so.
 
 ## 4. Checks before any "leak" claim

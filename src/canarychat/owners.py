@@ -1,20 +1,28 @@
 """Host owners: names the company behind each host a captured request went to (PRD W1).
 
 This step runs after traffic capture and changes nothing in it. It fills capture_flow.host_owner,
-and only where that field is still empty. A name is given in two cases only:
+and only where that field is still empty. A name is given in three cases only, tried in this order:
 
 1. The registered name of the host (capture.site_of) is listed, letter for letter, under exactly one
    company in the ownership list: the entity map of DuckDuckGo Tracker Radar.
 2. The host is on the tested website's own site and the tool record names who runs the tool.
+3. A person looked the owner up and recorded it, together with where it was verified. This is only
+   for a site the list does not know.
 
 In every other case the owner stays empty, which means unknown. Nothing is guessed from how a name
 looks. A name under an ending that is handed out to anyone (a.github.io) is not given to the company
-that runs the ending, and an IP address has no owner here.
+that runs the ending, and an IP address has no owner unless a person records one.
+
+Every owner is stored with an owner_check record that says how it was verified: the copy of the list,
+the tool record, or the person's source. A person's check is corrected by a new check that replaces
+it, or taken back; the requests that were labelled from it follow (current_checks).
 
 The list is not part of this repository. It is fetched once into data/owners/ and read from there:
 
     uv run python -m canarychat.owners fetch    # the only step here that uses the internet
     uv run python -m canarychat.owners label    # fills in the owners of stored requests that have none
+    uv run python -m canarychat.owners record SITE "OWNER" "WHERE IT WAS VERIFIED"
+    uv run python -m canarychat.owners withdraw SITE "WHY"
 
 Tracker Radar is licensed CC BY-NC-SA 4.0: name the source, non-commercial use only.
 """
@@ -35,6 +43,7 @@ from canarychat.capture import site_of
 OWNERS_DIR = Path("data") / "owners"
 LIST_PATH = OWNERS_DIR / "tracker-radar-entity-map.json"
 LIST_URL = "https://raw.githubusercontent.com/duckduckgo/tracker-radar/main/build-data/generated/entity_map.json"
+LIST_NAME = "DuckDuckGo Tracker Radar entity map"
 
 
 class OwnerListError(Exception):
@@ -44,9 +53,10 @@ class OwnerListError(Exception):
 class OwnerList:
     """Which company owns which site, as far as the ownership list says."""
 
-    def __init__(self, sites: Mapping[str, str], entities: int = 0):
+    def __init__(self, sites: Mapping[str, str], entities: int = 0, source: str = "an ownership list given in code"):
         self.sites = dict(sites)  # registered name -> company
         self.entities = entities
+        self.source = source  # stored with every owner that this list names
 
     @classmethod
     def parse(cls, text: str | bytes) -> "OwnerList":
@@ -72,7 +82,8 @@ class OwnerList:
             del sites[site]
         if not sites:
             raise OwnerListError("the ownership list names no site")
-        return cls(sites, len(entities))
+        data = text.encode() if isinstance(text, str) else text
+        return cls(sites, len(entities), f"{LIST_NAME}, SHA-256 {hashlib.sha256(data).hexdigest()}")
 
     @classmethod
     def load(cls, path: Path = LIST_PATH) -> "OwnerList":
@@ -104,34 +115,168 @@ def identify(host: str, owners: OwnerList | None, website: str | None = None, op
     return None
 
 
+class Check(NamedTuple):
+    """One owner_check record: how the owner of a site was verified."""
+
+    id: int
+    site: str
+    owner: str | None  # None: an earlier check was taken back, so the owner is unknown
+    method: str  # list, tool_record or manual
+    source: str
+    checked_at: str
+
+
+_CHECK_FIELDS = "id, site, owner, method, source, checked_at"
+
+
+def current_checks(conn: sqlite3.Connection, until: str | None = None) -> dict[int, Check]:
+    """For every check, the check that stands in its place now: itself, or the last one that replaced it.
+
+    With a time given, checks recorded after it are left out, so a request points to nothing
+    if its owner was verified only later.
+    """
+    rows = conn.execute(
+        f"SELECT {_CHECK_FIELDS}, replaces_id FROM owner_check WHERE checked_at <= ? ORDER BY id",
+        (until or "9999-12-31T23:59:59.999Z",),
+    ).fetchall()
+    checks = {row["id"]: Check(*tuple(row)[:6]) for row in rows}
+    replaced_by = {row["replaces_id"]: row["id"] for row in rows if row["replaces_id"] is not None}
+    current = {}
+    for check_id in checks:
+        last = check_id
+        while last in replaced_by:
+            last = replaced_by[last]
+        current[check_id] = checks[last]
+    return current
+
+
+def manual_check(conn: sqlite3.Connection, site: str) -> Check | None:
+    """The check a person recorded for this site that has not been replaced; its owner is None if it was taken back."""
+    row = conn.execute(
+        f"SELECT {_CHECK_FIELDS} FROM owner_check AS manual WHERE site = ? AND method = 'manual' "
+        "AND NOT EXISTS (SELECT 1 FROM owner_check WHERE replaces_id = manual.id) ORDER BY id DESC",
+        (site,),
+    ).fetchone()
+    return Check(*row) if row else None
+
+
+def record_owner(
+    conn: sqlite3.Connection,
+    host: str,
+    owner: str,
+    source: str,
+    owners: OwnerList | None = None,
+    checked_at: str | None = None,
+) -> int:
+    """Record that a person verified who owns a site, and where. Returns the ID of the check.
+
+    host may be a host name or a web address; the check is stored for its site (capture.site_of).
+    source says where the owner was verified, such as the address of the site's legal notice.
+    It is refused for a site whose owner the list already names: a person's check is for the unknown ones.
+    A second check of the same site replaces the first.
+    """
+    site = site_of(host)
+    owner, source = owner.strip(), source.strip()
+    if not site:
+        raise ValueError("no host name was given")
+    if not owner:
+        raise ValueError("no owner was given")
+    if not source:
+        raise ValueError("an owner is recorded only with the source that verified it")
+    listed = owners.owner_of(site) if owners else None
+    if listed:
+        raise ValueError(f"the ownership list already names the owner of {site}: {listed}")
+    earlier = manual_check(conn, site)
+    if earlier and (earlier.owner, earlier.source) == (owner, source):
+        return earlier.id
+    return _add_manual(conn, site, owner, source, earlier, checked_at)
+
+
+def withdraw_owner(conn: sqlite3.Connection, host: str, reason: str, checked_at: str | None = None) -> int:
+    """Take back the owner a person recorded for a site, so that it is unknown again. Returns the ID of the new check."""
+    site = site_of(host)
+    reason = reason.strip()
+    earlier = manual_check(conn, site) if site else None
+    if not earlier or earlier.owner is None:
+        raise ValueError(f"no owner recorded by a person is in place for {site or 'this host'}")
+    if not reason:
+        raise ValueError("a recorded owner is taken back only with a reason")
+    return _add_manual(conn, site, None, reason, earlier, checked_at)
+
+
+def _add_manual(conn, site, owner, source, earlier, checked_at):
+    with conn:
+        return conn.execute(
+            "INSERT INTO owner_check (site, owner, method, source, checked_at, replaces_id) VALUES (?, ?, 'manual', ?, ?, ?)",
+            (site, owner, source, checked_at or db.utc_now(), earlier.id if earlier else None),
+        ).lastrowid
+
+
+def _automatic_check(conn, site, owner, method, source) -> int:
+    """The check that says this list or tool record names this owner; written on first use."""
+    row = conn.execute(
+        "SELECT id FROM owner_check WHERE site = ? AND owner = ? AND method = ? AND source = ?",
+        (site, owner, method, source),
+    ).fetchone()
+    if row:
+        return row["id"]
+    return conn.execute(
+        "INSERT INTO owner_check (site, owner, method, source, checked_at) VALUES (?, ?, ?, ?, ?)",
+        (site, owner, method, source, db.utc_now()),
+    ).lastrowid
+
+
 class Labelled(NamedTuple):
-    known: int  # requests that now have an owner
+    known: int  # requests that now have an owner and the check behind it
     unknown: int  # requests whose owner could not be verified and stays empty
 
 
 def label_flows(conn: sqlite3.Connection, owners: OwnerList | None, run_id: int | None = None) -> Labelled:
     """Fill in the owner of stored requests that have none, for one run or for all runs.
 
-    An owner that is already stored is never changed. Without a list, only the tool's own hosts can be named.
+    Each owner is stored with the check that verified it: the list, the tool record, or a person's
+    check where those two know nothing. An owner that is already stored is never changed. A name
+    stored without a check gets one only if the same name is found again; otherwise it stays unverified.
     """
     rows = conn.execute(
-        "SELECT flow.id, flow.host, tool.id AS tool_id, tool.type, tool.address, tool.operator "
+        "SELECT flow.id, flow.host, flow.host_owner, tool.id AS tool_id, tool.type, tool.address, tool.operator "
         "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
-        "WHERE flow.host_owner IS NULL AND (? IS NULL OR flow.run_id = ?) ORDER BY flow.id",
+        "WHERE flow.owner_check_id IS NULL AND (? IS NULL OR flow.run_id = ?) ORDER BY flow.id",
         (run_id, run_id),
     ).fetchall()
-    found: dict[tuple[int, str], str | None] = {}
+    found: dict[tuple[int, str], tuple[str, int] | None] = {}
     updates = []
-    for row in rows:
-        key = (row["tool_id"], row["host"])
-        if key not in found:
-            website = row["address"] if row["type"] == "website" else None
-            found[key] = identify(row["host"], owners, website, row["operator"])
-        if found[key]:
-            updates.append((found[key], row["id"]))
     with conn:
-        conn.executemany("UPDATE capture_flow SET host_owner = ? WHERE id = ? AND host_owner IS NULL", updates)
+        for row in rows:
+            key = (row["tool_id"], row["host"])
+            if key not in found:
+                found[key] = _verify(conn, row, owners)
+            if found[key] and row["host_owner"] in (None, found[key][0]):
+                updates.append((*found[key], row["id"]))
+        conn.executemany(
+            "UPDATE capture_flow SET host_owner = ?, owner_check_id = ? WHERE id = ? AND owner_check_id IS NULL",
+            updates,
+        )
     return Labelled(len(updates), len(rows) - len(updates))
+
+
+def _verify(conn, row, owners) -> tuple[str, int] | None:
+    """The owner of the host of one stored request and the ID of the check behind it; None when unknown."""
+    site = site_of(row["host"])
+    if not site:
+        return None
+    listed = owners.owner_of(row["host"]) if owners else None
+    if listed:
+        return listed, _automatic_check(conn, site, listed, "list", owners.source)
+    website = row["address"] if row["type"] == "website" else None
+    operator = identify(row["host"], None, website, row["operator"])
+    if operator:
+        source = f"the operator named in the record of tool {row['tool_id']}"
+        return operator, _automatic_check(conn, site, operator, "tool_record", source)
+    by_hand = manual_check(conn, site)
+    if by_hand and by_hand.owner:
+        return by_hand.owner, by_hand.id
+    return None
 
 
 def fetch(path: Path = LIST_PATH, url: str = LIST_URL, timeout: float = 60.0) -> OwnerList:
@@ -168,19 +313,40 @@ def main(arguments: list[str]) -> int:
             return 1
         print(f"Ownership list saved to {LIST_PATH}: {owners.entities} companies, {len(owners.sites)} sites")
         return 0
-    if arguments == ["label"]:
-        try:
-            owners = OwnerList.load()
-        except OwnerListError as failure:
+    command, values = (arguments[0], arguments[1:]) if arguments else ("", [])
+    try:
+        owners = OwnerList.load()
+    except OwnerListError as failure:
+        owners = None
+        if command == "label":
             print(f"{failure}. Run: uv run python -m canarychat.owners fetch")
             return 1
-        conn = db.connect()
+    if (command, len(values)) not in {("label", 0), ("record", 3), ("withdraw", 2)}:
+        print(
+            "Usage: python -m canarychat.owners fetch\n"
+            "       python -m canarychat.owners label\n"
+            '       python -m canarychat.owners record SITE "OWNER" "WHERE IT WAS VERIFIED"\n'
+            '       python -m canarychat.owners withdraw SITE "WHY"'
+        )
+        return 2
+    conn = db.connect()
+    try:
+        if command == "record":
+            if owners is None:
+                print("No ownership list is on disk, so it was not checked whether the list names this site.")
+            check = record_owner(conn, values[0], values[1], values[2], owners)
+            print(f"Check {check}: {site_of(values[0])} is owned by {values[1].strip()}. Source: {values[2].strip()}")
+        elif command == "withdraw":
+            check = withdraw_owner(conn, values[0], values[1])
+            print(f"Check {check}: the owner of {site_of(values[0])} is unknown again. Reason: {values[1].strip()}")
         done = label_flows(conn, owners)
+    except ValueError as refused:
+        print(f"Not recorded: {refused}")
+        return 1
+    finally:
         conn.close()
-        print(f"{done.known} stored requests now have an owner; for {done.unknown} the owner is unknown")
-        return 0
-    print("Usage: python -m canarychat.owners fetch | label")
-    return 2
+    print(f"{done.known} stored requests now have an owner; for {done.unknown} the owner is unknown")
+    return 0
 
 
 if __name__ == "__main__":

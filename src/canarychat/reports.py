@@ -6,6 +6,7 @@ So far: the private experiment report. It sorts what the database holds into ver
 observations that are not evidence yet, and tests that are complete, incomplete, failed or blocked.
 It gives no result level, and it never prints a bait value, a message, an answer or a request path.
 Where a host is shown, its owner is shown with it, or "owner unknown" when that could not be verified.
+An owner counts only through the owner_check record that says how it was verified (owners.py).
 
     uv run python -m canarychat.reports     # writes data/reports/experiment-<date>.md and prints it
 """
@@ -18,6 +19,7 @@ from pathlib import Path
 from canarychat import db
 from canarychat.capture import site_of
 from canarychat.classifier import control_status
+from canarychat.owners import current_checks
 from canarychat.receivers import self_test_status
 
 REPORT_DIR = Path("data") / "reports"
@@ -104,9 +106,10 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
             "and is not the tool's own."
         ),
         (
-            "- An owner is the company that the ownership list (DuckDuckGo Tracker Radar) names for the registered "
-            "name of the host, or the tool's operator for the tool's own site. The list can be wrong or out of date, "
-            "so a person confirms the owner before any claim. Which copy of the list gave a name is not stored."
+            "- An owner counts only with a record of how it was verified: the ownership list (DuckDuckGo Tracker "
+            "Radar) names the registered name of the host, the tool record names the operator of the tool's own "
+            "site, or a person looked it up and recorded the source. The list can be wrong or out of date, "
+            "so a person confirms the owner before any claim."
         ),
         "- Whether the saved raw traffic and raw alerts still exist on disk is not checked here.",
     ]
@@ -148,85 +151,118 @@ def _tests(conn, until):
     return tests
 
 
-def _traffic(conn, until):
-    """Bait seen in traffic to a host that is not the tool's own, per tool and host."""
-    own = _own_owners(conn, until)
+_UNKNOWN = "owner unknown"
+_HOW = {
+    "list": "named by the ownership list",
+    "tool_record": "named in the tool record",
+    "manual": "checked by a person",
+}
+
+
+def _flows_by_owner(conn, until):
+    """The stored requests per tool, host and party, each group with the verified owner of the host.
+
+    The owner is the one its owner_check record stands for now, so a corrected check is followed and
+    a check that was taken back gives no owner. A name without such a record is not an owner here:
+    the group then has no check, and "unverified" says why.
+    """
+    checks = current_checks(conn, until)
     rows = conn.execute(
-        "SELECT tool.id AS tool_id, tool.name AS tool, flow.host, flow.host_owner, flow.party, "
-        "count(DISTINCT flow.run_id) AS runs, min(flow.time) AS first, max(flow.time) AS last "
+        "SELECT tool.id AS tool_id, tool.name AS tool, flow.host, flow.host_owner, flow.owner_check_id, flow.party, "
+        "flow.bait_seen, count(*) AS requests, group_concat(DISTINCT flow.run_id) AS runs, "
+        "min(flow.time) AS first, max(flow.time) AS last "
         "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
-        "WHERE flow.bait_seen = 1 AND flow.party IS NOT 'first' AND flow.time <= ? "
-        "GROUP BY tool.id, flow.host, flow.host_owner, flow.party ORDER BY tool.name, flow.host",
+        "WHERE flow.time <= ? "
+        "GROUP BY tool.id, flow.host, flow.host_owner, flow.owner_check_id, flow.party, flow.bait_seen "
+        "ORDER BY tool.name, tool.id, flow.host",
         (until,),
     )
-    items = []
+    groups = {}
     for row in rows:
-        problems = []
-        if row["party"] is None:
-            problems.append("this host has no first or third party label")
+        check = checks.get(row["owner_check_id"])
         if row["host_owner"] is None:
+            check, unverified = None, "the owner of this host is not known"
+        elif check is None:
+            unverified = "a name is stored for the owner of this host without a record of how it was verified"
+        elif check.owner is None:
+            check, unverified = None, "the check that named the owner of this host was taken back"
+        else:
+            unverified = None
+        key = (row["tool_id"], row["host"], row["party"], row["bait_seen"], check.owner if check else unverified)
+        group = groups.setdefault(key, {
+            "tool_id": row["tool_id"], "tool": row["tool"], "host": row["host"], "party": row["party"],
+            "bait_seen": row["bait_seen"], "check": check, "unverified": unverified,
+            "requests": 0, "runs": set(), "first": row["first"], "last": row["last"],
+        })
+        group["requests"] += row["requests"]
+        group["runs"].update(row["runs"].split(","))
+        group["first"], group["last"] = min(group["first"], row["first"]), max(group["last"], row["last"])
+    return list(groups.values())
+
+
+def _own_owners(conn, flows):
+    """For each tool, the names under which the tool itself appears as an owner, in lower case."""
+    own = {}
+    for row in conn.execute("SELECT id, operator FROM tool WHERE operator IS NOT NULL"):
+        if row["operator"].strip():
+            own.setdefault(row["id"], set()).add(row["operator"].strip().casefold())
+    for flow in flows:
+        if flow["party"] == "first" and flow["check"]:
+            own.setdefault(flow["tool_id"], set()).add(flow["check"].owner.casefold())
+    return own
+
+
+def _traffic(conn, until):
+    """Bait seen in traffic to a host that is not the tool's own, per tool and host."""
+    flows = _flows_by_owner(conn, until)
+    own = _own_owners(conn, flows)
+    items = []
+    for flow in flows:
+        if flow["bait_seen"] != 1 or flow["party"] == "first":
+            continue
+        problems = []
+        check, runs = flow["check"], len(flow["runs"])
+        if flow["party"] is None:
+            problems.append("this host has no first or third party label")
+        if check is None:
             # A third party label says only that the host is on another site than the tool's.
-            problems.append("the owner of this host is not known")
-        elif row["host_owner"].casefold() in own.get(row["tool_id"], ()):
+            problems.append(flow["unverified"])
+        elif check.owner.casefold() in own.get(flow["tool_id"], ()):
             problems.append("this host has the same owner as the tool, so it does not show another company")
-        if row["runs"] < RUNS_NEEDED:
-            problems.append(f"seen in {row['runs']} run; {RUNS_NEEDED} separate runs are needed")
-        owner = f" ({row['host_owner'] or _UNKNOWN})"
+        if runs < RUNS_NEEDED:
+            problems.append(f"seen in {runs} run; {RUNS_NEEDED} separate runs are needed")
+        owner = f"{check.owner}, {_HOW[check.method]}" if check else _UNKNOWN
         items.append({
             "kind": "Traffic",
-            "tool": row["tool"],
-            "what": f"The bait was seen in traffic from our test browser to {row['host']}{owner} in {row['runs']} run(s)",
-            "when": row["first"] if row["first"] == row["last"] else f"{row['first']} to {row['last']}",
+            "tool": flow["tool"],
+            "what": f"The bait was seen in traffic from our test browser to {flow['host']} ({owner}) in {runs} run(s)",
+            "when": flow["first"] if flow["first"] == flow["last"] else f"{flow['first']} to {flow['last']}",
             "problems": problems,
         })
     return items
 
 
-_UNKNOWN = "owner unknown"
-
-
-def _own_owners(conn, until):
-    """For each tool, the names under which the tool itself appears as an owner, in lower case."""
-    own = {}
-    rows = conn.execute(
-        "SELECT id AS tool_id, operator AS name FROM tool WHERE operator IS NOT NULL "
-        "UNION SELECT run.tool_id, flow.host_owner FROM capture_flow AS flow JOIN run ON run.id = flow.run_id "
-        "WHERE flow.party = 'first' AND flow.host_owner IS NOT NULL AND flow.time <= ?",
-        (until,),
-    )
-    for row in rows:
-        if row["name"].strip():
-            own.setdefault(row["tool_id"], set()).add(row["name"].strip().casefold())
-    return own
-
-
 def _contacts(conn, until):
     """Per tool, where every captured request went: its own site, other owners, and sites nobody could name."""
-    own = _own_owners(conn, until)
-    rows = conn.execute(
-        "SELECT tool.id AS tool_id, tool.name AS tool, flow.host, flow.host_owner, flow.party, "
-        "count(*) AS requests, group_concat(DISTINCT flow.run_id) AS runs "
-        "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
-        "WHERE flow.time <= ? GROUP BY tool.id, flow.host, flow.host_owner, flow.party ORDER BY tool.name, tool.id",
-        (until,),
-    ).fetchall()
-    if not rows:
+    flows = _flows_by_owner(conn, until)
+    if not flows:
         return ["No traffic has been captured."]
+    own = _own_owners(conn, flows)
     tools = {}
-    for row in rows:
-        tool = tools.setdefault(row["tool_id"], {
-            "name": row["tool"], "runs": set(), "first": 0, "third": 0, "unlabelled": 0, "owners": set(), "unknown": set(),
+    for flow in flows:
+        tool = tools.setdefault(flow["tool_id"], {
+            "name": flow["tool"], "runs": set(), "first": 0, "third": 0, "unlabelled": 0, "owners": set(), "unknown": set(),
         })
-        tool["runs"].update(row["runs"].split(","))
-        tool[{"first": "first", "third": "third"}.get(row["party"], "unlabelled")] += row["requests"]
-        if row["party"] == "first":
+        tool["runs"].update(flow["runs"])
+        tool[{"first": "first", "third": "third"}.get(flow["party"], "unlabelled")] += flow["requests"]
+        if flow["party"] == "first":
             continue
-        if row["host_owner"] is None:
-            tool["unknown"].add(site_of(row["host"]) or row["host"])
-        elif row["host_owner"].casefold() in own.get(row["tool_id"], ()):
-            tool["owners"].add(f"{row['host_owner']} (the tool's own owner)")
+        if flow["check"] is None:
+            tool["unknown"].add(site_of(flow["host"]) or flow["host"])
+        elif flow["check"].owner.casefold() in own.get(flow["tool_id"], ()):
+            tool["owners"].add(f"{flow['check'].owner} (the tool's own owner)")
         else:
-            tool["owners"].add(row["host_owner"])
+            tool["owners"].add(flow["check"].owner)
     table = _table(
         ["Tool", "Runs", "Requests to its own site", "Requests to other sites", "Owners of the other sites", "Other sites, owner unknown"],
         [
@@ -241,17 +277,32 @@ def _contacts(conn, until):
             for tool in tools.values()
         ],
     )
+    by_hand = sorted(
+        {check for flow in flows if (check := flow["check"]) and check.method == "manual"}, key=lambda check: check.site
+    )
     return [
         (
             "Every request of the test runs is counted here, whether or not bait was in it. This is not evidence: "
             "a request says nothing about what was in it, and the browser's own background requests are counted too."
         ),
         (
-            "An owner is named only when the ownership list names the site, or for the tool's own site when the tool "
-            "record names its operator. Unknown means the owner could not be verified, not that there is none."
+            "An owner is named only with a record of how it was verified: the ownership list names the site, "
+            "the tool record names the operator of the tool's own site, or a person looked it up and recorded the "
+            "source. Unknown means the owner could not be verified, not that there is none."
         ),
         "",
         *table,
+        "",
+        "Owners that a person looked up, for sites the ownership list does not know:",
+        "",
+        *(
+            _table(
+                ["Site", "Owner", "Where it was verified", "Recorded (UTC)"],
+                [[check.site, check.owner, check.source, check.checked_at] for check in by_hand],
+            )
+            if by_hand
+            else ["None."]
+        ),
     ]
 
 

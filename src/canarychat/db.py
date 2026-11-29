@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_PATH = Path("data") / "canarychat.sqlite"
 
 TABLES = (
@@ -26,6 +26,7 @@ TABLES = (
     "finding",
     "finding_incident",
     "disclosure",
+    "owner_check",
 )
 
 # The stored form of a time, as utc_text() writes it.
@@ -44,6 +45,67 @@ def _utc(column: str) -> str:
 def _date(column: str) -> str:
     return f"CHECK ({column} GLOB '{_DATE}')"
 
+
+# How the owner of a site was verified. Version 2 added this table and the link to it from capture_flow.
+_OWNER_CHECK = f"""
+-- One row per check of who owns a site. An owner stored with a request always points to the check behind it.
+-- A check is never edited: a person corrects one by adding a check that replaces it.
+CREATE TABLE owner_check (
+    id          INTEGER PRIMARY KEY,
+    site        TEXT NOT NULL CHECK (trim(site) <> ''),
+    owner       TEXT CHECK (trim(owner) <> ''),
+    method      TEXT NOT NULL CHECK (method IN ('list', 'tool_record', 'manual')),
+    source      TEXT NOT NULL CHECK (trim(source) <> ''),
+    checked_at  TEXT NOT NULL {_utc("checked_at")},
+    replaces_id INTEGER UNIQUE REFERENCES owner_check (id),
+    -- Only a check that takes an earlier one back has no owner, and only a person takes one back.
+    CHECK (owner IS NOT NULL OR replaces_id IS NOT NULL),
+    CHECK (replaces_id IS NULL OR method = 'manual')
+) STRICT;
+"""
+
+_OWNER_CHECK_RULES = """
+CREATE INDEX owner_check_site ON owner_check (site);
+CREATE INDEX capture_flow_owner_check ON capture_flow (owner_check_id);
+
+CREATE TRIGGER owner_check_replaces_a_manual_check_of_the_same_site BEFORE INSERT ON owner_check
+WHEN EXISTS (SELECT 1 FROM owner_check WHERE id = NEW.replaces_id AND (site <> NEW.site OR method <> 'manual'))
+BEGIN
+    SELECT RAISE(ABORT, 'a check replaces only a manual check of the same site');
+END;
+
+CREATE TRIGGER owner_check_no_update BEFORE UPDATE ON owner_check
+BEGIN
+    SELECT RAISE(ABORT, 'a check is never edited; add a check that replaces it (DATA-MODEL.md rule 1)');
+END;
+
+CREATE TRIGGER owner_check_no_delete BEFORE DELETE ON owner_check
+BEGIN
+    SELECT RAISE(ABORT, 'records are never deleted (DATA-MODEL.md rule 1)');
+END;
+
+-- An owner without a check behind it would be an unverified name.
+CREATE TRIGGER capture_flow_owner_has_its_check_insert BEFORE INSERT ON capture_flow
+WHEN (NEW.host_owner IS NOT NULL AND NEW.owner_check_id IS NULL)
+  OR EXISTS (SELECT 1 FROM owner_check WHERE id = NEW.owner_check_id AND owner IS NOT NEW.host_owner)
+BEGIN
+    SELECT RAISE(ABORT, 'an owner is stored only together with the check that verified it');
+END;
+
+CREATE TRIGGER capture_flow_owner_has_its_check_update BEFORE UPDATE OF host_owner, owner_check_id ON capture_flow
+WHEN (NEW.host_owner IS NOT NULL AND NEW.owner_check_id IS NULL)
+  OR EXISTS (SELECT 1 FROM owner_check WHERE id = NEW.owner_check_id AND owner IS NOT NEW.host_owner)
+BEGIN
+    SELECT RAISE(ABORT, 'an owner is stored only together with the check that verified it');
+END;
+"""
+
+# The steps that bring an older database up to date, by the version they start from.
+_MIGRATIONS = {
+    1: _OWNER_CHECK
+    + "ALTER TABLE capture_flow ADD COLUMN owner_check_id INTEGER REFERENCES owner_check (id);\n"
+    + _OWNER_CHECK_RULES,
+}
 
 _LEVELS = (
     "'leak_proven', 'prompts_retained', 'shares_prompts', "
@@ -115,7 +177,8 @@ CREATE TABLE capture_flow (
     party         TEXT CHECK (party IN ('first', 'third')),
     bait_seen     INTEGER CHECK (bait_seen IN (0, 1)),
     bait_encoding TEXT,
-    raw_ref       TEXT NOT NULL
+    raw_ref       TEXT NOT NULL,
+    owner_check_id INTEGER REFERENCES owner_check (id)
 ) STRICT;
 
 CREATE TABLE canary_event (
@@ -186,7 +249,7 @@ CREATE INDEX incident_event_incident ON incident_event (incident_id);
 CREATE INDEX finding_tool ON finding (tool_id);
 CREATE INDEX finding_incident_finding ON finding_incident (finding_id);
 CREATE INDEX disclosure_finding ON disclosure (finding_id);
-
+{_OWNER_CHECK}{_OWNER_CHECK_RULES}
 -- Control bait is sent to nobody and self-test bait is opened by us, so neither is ever in a message.
 CREATE TRIGGER message_bait_is_for_a_tool BEFORE INSERT ON message
 WHEN (SELECT purpose FROM bait WHERE id = NEW.bait_id) <> 'tool'
@@ -201,6 +264,7 @@ BEGIN
 END;
 """
     for table in TABLES
+    if table != "owner_check"
 )
 
 
@@ -216,7 +280,11 @@ def utc_now() -> str:
 
 
 def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
-    """Open the database, creating the file and its tables on first use."""
+    """Open the database, creating the file and its tables on first use.
+
+    A database made by an older version of this code is brought up to date first. Each step only adds
+    tables, fields and rules, and happens completely or not at all.
+    """
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The file holds bait, so a new one is readable by its owner only.
@@ -228,7 +296,11 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == 0:
         conn.executescript(f"BEGIN;\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
-    elif version != SCHEMA_VERSION:
+        version = SCHEMA_VERSION
+    while version in _MIGRATIONS:
+        conn.executescript(f"BEGIN;\n{_MIGRATIONS[version]}\nPRAGMA user_version = {version + 1};\nCOMMIT;")
+        version += 1
+    if version != SCHEMA_VERSION:
         conn.close()
         raise RuntimeError(f"{path} has schema version {version}; this code needs version {SCHEMA_VERSION}")
     return conn

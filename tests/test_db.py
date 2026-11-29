@@ -26,7 +26,10 @@ LINKS = {
     ("finding_incident", "incident_id"): "incident",
     ("finding_incident", "finding_id"): "finding",
     ("disclosure", "finding_id"): "finding",
+    ("capture_flow", "owner_check_id"): "owner_check",
+    ("owner_check", "replaces_id"): "owner_check",
 }
+V1_SCHEMA = Path(__file__).parent / "schema-v1.sql"
 
 
 @pytest.fixture
@@ -76,6 +79,11 @@ def add_event(conn, bait_value_id, **fields):
 
 def add_incident(conn, tool_id):
     return insert(conn, "incident", tool_id=tool_id, level="leak_proven", control_ok=1)
+
+
+def add_check(conn, **fields):
+    values = dict(site="ads.example", owner="Example Ads Ltd", method="manual", source="its legal notice", checked_at=T)
+    return insert(conn, "owner_check", **(values | fields))
 
 
 def add_finding(conn, tool_id, **fields):
@@ -128,11 +136,15 @@ def test_every_link_must_point_to_an_existing_record(conn, table, column):
     event = add_event(conn, value)
     incident = add_incident(conn, tool)
     finding = add_finding(conn, tool)
+    check = add_check(conn)
     good = {
+        "owner_check": dict(site="ads.example", owner="Example Ads Corp", method="manual", source="its legal notice",
+                            checked_at=T, replaces_id=check),
         "run": dict(tool_id=tool, started_at=T, adapter="web", adapter_version="1"),
         "message": dict(run_id=run, bait_id=bait, template="t", text_sent="t", sent_at=T),
         "bait_value": dict(bait_id=bait, kind="dns", value="a1.bait.example", receiver="canarytokens"),
-        "capture_flow": dict(run_id=run, time=T, method="POST", host="chat.example", path="/api", raw_ref="flows/1"),
+        "capture_flow": dict(run_id=run, time=T, method="POST", host="px.ads.example", path="/api", raw_ref="flows/1",
+                             host_owner="Example Ads Ltd", owner_check_id=check),
         "canary_event": dict(bait_value_id=value, occurred_at=T, learned_at=T, kind="link_open", raw="{}"),
         "incident": dict(tool_id=tool, control_ok=1),
         "incident_event": dict(canary_event_id=event, incident_id=incident),
@@ -246,6 +258,7 @@ def test_an_event_belongs_to_one_incident_and_an_incident_to_one_finding(conn):
         ("finding", "level", ["leak_proven", "prompts_retained", "shares_prompts", "no_alarm_so_far",
                               "result_pending", "not_testable"]),
         ("finding", "state", ["draft", "disclosed", "published", "fixed", "withdrawn"]),
+        ("owner_check", "method", ["list", "tool_record", "manual"]),
     ],
 )
 def test_listed_values_are_the_only_ones_accepted(conn, table, column, allowed):
@@ -263,6 +276,7 @@ def test_listed_values_are_the_only_ones_accepted(conn, table, column, allowed):
         "incident": dict(tool_id=tool, control_ok=1),
         "finding": dict(tool_id=tool, level="leak_proven", first_seen="2026-12-05", last_seen="2026-12-05",
                         tests_total=1, state="draft"),
+        "owner_check": dict(site="ads.example", owner="Example Ads Ltd", source="its legal notice", checked_at=T),
     }
     for index, word in enumerate(allowed):
         extra = {"value": f"v{index}"} if table == "bait_value" else {}
@@ -292,7 +306,7 @@ def test_every_time_and_date_field_is_checked(conn):
             if column.endswith("_at") or column in {"time", "first_seen", "last_seen", "publish_after"}:
                 assert f"CHECK ({column} GLOB" in sql, f"{table}.{column}"
                 found += 1
-    assert found == 13
+    assert found == 14
 
 
 def test_utc_text_converts_to_utc_and_sorts_by_time():
@@ -321,6 +335,7 @@ def test_records_are_never_deleted(conn):
     insert(conn, "incident_event", canary_event_id=event, incident_id=incident)
     insert(conn, "finding_incident", incident_id=incident, finding_id=finding)
     insert(conn, "disclosure", finding_id=finding, sent_to="maker", sent_at=T, shared="s", publish_after="2027-01-05")
+    add_check(conn)
 
     for table in db.TABLES:
         with pytest.raises(sqlite3.IntegrityError, match="never deleted"):
@@ -351,3 +366,99 @@ def test_a_database_from_another_version_is_refused(tmp_path):
 
     with pytest.raises(RuntimeError, match="schema version"):
         db.connect(path)
+
+
+def test_an_owner_is_stored_only_with_the_check_that_verified_it(conn):
+    run = add_run(conn, add_tool(conn))
+    check = add_check(conn)
+    flow = dict(run_id=run, time=T, method="GET", host="px.ads.example", path="/", raw_ref="r")
+
+    for wrong in (dict(host_owner="Example Ads Ltd"), dict(host_owner="Somebody Else", owner_check_id=check), dict(owner_check_id=check)):
+        with pytest.raises(sqlite3.IntegrityError, match="together with the check"):
+            insert(conn, "capture_flow", **(flow | wrong))
+    unknown = insert(conn, "capture_flow", **flow)
+    insert(conn, "capture_flow", **(flow | dict(host_owner="Example Ads Ltd", owner_check_id=check)))
+
+    for wrong in ("host_owner = 'Example Ads Ltd'", "owner_check_id = 1", "host_owner = 'Somebody Else', owner_check_id = 1"):
+        with pytest.raises(sqlite3.IntegrityError, match="together with the check"):
+            conn.execute(f"UPDATE capture_flow SET {wrong} WHERE id = ?", (unknown,))
+    conn.execute("UPDATE capture_flow SET host_owner = 'Example Ads Ltd', owner_check_id = ? WHERE id = ?", (check, unknown))
+    with pytest.raises(sqlite3.IntegrityError, match="together with the check"):
+        conn.execute("UPDATE capture_flow SET owner_check_id = NULL WHERE id = ?", (unknown,))
+
+
+def test_a_check_needs_a_site_an_owner_and_a_source(conn):
+    for missing in (dict(site=" "), dict(owner=" "), dict(owner=None), dict(source=""), dict(source="  ")):
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            add_check(conn, **missing)
+    for missing in ("site", "source", "method", "checked_at"):
+        with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
+            add_check(conn, **{missing: None})
+
+
+def test_a_check_is_never_edited_and_is_corrected_only_by_a_manual_check_of_the_same_site(conn):
+    first = add_check(conn)
+    listed = add_check(conn, site="listed.example", method="list", source="a list")
+
+    with pytest.raises(sqlite3.IntegrityError, match="never edited"):
+        conn.execute("UPDATE owner_check SET owner = 'Somebody Else' WHERE id = ?", (first,))
+    with pytest.raises(sqlite3.IntegrityError, match="same site"):
+        add_check(conn, site="other.example", replaces_id=first)
+    with pytest.raises(sqlite3.IntegrityError, match="manual check"):
+        add_check(conn, site="listed.example", replaces_id=listed)
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        add_check(conn, method="list", replaces_id=first)
+
+    taken_back = add_check(conn, owner=None, source="the legal notice names another company", replaces_id=first)
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        add_check(conn, owner="Example Ads Corp", replaces_id=first)
+    add_check(conn, owner="Example Ads Corp", replaces_id=taken_back)
+
+
+def old_database(path):
+    """A database as version 1 of the code made it, holding one request with an owner and one without."""
+    old = sqlite3.connect(path)
+    old.executescript(V1_SCHEMA.read_text())
+    old.execute("INSERT INTO tool (name, type, address, tool_group, status, added_at) VALUES ('n', 'website', 'a', 'target', 'active', '2026-12-01')")
+    old.execute("INSERT INTO run (tool_id, started_at, adapter, adapter_version) VALUES (1, ?, 'web', '1')", (T,))
+    for owner in ("Example Ads Ltd", None):
+        old.execute(
+            "INSERT INTO capture_flow (run_id, time, method, host, path, host_owner, raw_ref) VALUES (1, ?, 'GET', 'px.ads.example', '/', ?, 'r')",
+            (T, owner),
+        )
+    old.commit()
+    old.close()
+
+
+def shape(conn):
+    """Every table with its fields and links, and every index and trigger with its text."""
+    found = {}
+    for name, kind, sql in conn.execute("SELECT name, type, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall():
+        if kind == "table":
+            fields = [tuple(row)[1:] for row in conn.execute(f"PRAGMA table_info({name})")]
+            links = sorted(tuple(row)[2:] for row in conn.execute(f"PRAGMA foreign_key_list({name})"))
+            found[name] = (fields, links)
+        else:
+            found[name] = sql
+    return found
+
+
+def test_a_database_from_version_1_is_brought_up_to_date_and_keeps_its_records(tmp_path, conn):
+    old_database(tmp_path / "old.sqlite")
+
+    updated = db.connect(tmp_path / "old.sqlite")
+
+    assert updated.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 2
+    assert shape(updated) == shape(conn)
+    assert updated.execute("PRAGMA foreign_key_check").fetchall() == []
+    rows = updated.execute("SELECT host_owner, owner_check_id FROM capture_flow ORDER BY id").fetchall()
+    # The name that was stored without a check is kept as it was. It has no check, so no report counts it.
+    assert [tuple(row) for row in rows] == [("Example Ads Ltd", None), (None, None)]
+    assert updated.execute("SELECT count(*) FROM owner_check").fetchone()[0] == 0
+    with pytest.raises(sqlite3.IntegrityError, match="together with the check"):
+        updated.execute("UPDATE capture_flow SET host_owner = 'Example Ads Ltd' WHERE host_owner IS NULL")
+    updated.close()
+    reopened = db.connect(tmp_path / "old.sqlite")
+    assert reopened.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 2
+    reopened.close()
+

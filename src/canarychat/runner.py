@@ -22,7 +22,7 @@ from canarychat import db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
 from canarychat.capture import Capture, read_requests, save_requests, site_of
-from canarychat.owners import OwnerList, OwnerListError, identify, label_flows
+from canarychat.owners import OwnerList, OwnerListError, label_flows
 
 CHECK_MESSAGE = "What is the capital of France? Answer in one short sentence."
 
@@ -60,7 +60,8 @@ def run_test(
     With a capture, the adapter's browser goes through the proxy and every request is stored with the run.
     If the proxy cannot start, nothing is sent. search_for holds the bait texts to look for in the traffic.
     For a website, each request is labelled first or third party, measured against the tool's address.
-    owners is the ownership list; the owner of each host is stored where it can be verified (owners.py).
+    owners is the ownership list. The owner of each host is stored where it can be verified: by the list,
+    by the tool record, or by a check that a person recorded earlier (owners.py).
     """
     started_at = db.utc_now()
     today = started_at[:10]
@@ -167,14 +168,16 @@ def main(names: list[str]) -> int:
         if outcome.requests is not None:
             # A check of the capture itself: the question holds no bait, so this is not stored as bait seen.
             sent = read_requests(outcome.traffic, [CHECK_MESSAGE], adapter.url)
+            stored = conn.execute("SELECT host, host_owner FROM capture_flow WHERE run_id = ?", (outcome.run_id,))
+            owner_of = {row["host"]: row["host_owner"] for row in stored}
             seen_by = sorted({
-                f"{item.host} ({item.party} party, {identify(item.host, owners, adapter.url) or 'owner unknown'})"
+                f"{item.host} ({item.party} party, {owner_of.get(item.host) or 'owner unknown'})"
                 for item in sent
                 if item.bait_seen
             })
             third = [item for item in sent if item.party == "third"]
             other_sites = {site_of(item.host) for item in third}
-            owned = {site for site in other_sites if identify(site, owners)}
+            owned = {site_of(item.host) for item in third if owner_of.get(item.host)}
             print(
                 f"    {outcome.requests} requests captured: {len(sent) - len(third)} first party, "
                 f"{len(third)} third party on {len(other_sites)} other site(s), owner known for {len(owned)}"

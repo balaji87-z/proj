@@ -64,6 +64,8 @@ uv run python -m canarychat.db  # creates data/canarychat.sqlite
 uv run python -m canarychat.owners fetch  # downloads the list that says which company owns which site, to data/owners/
 uv run python -m canarychat.runner  # sends one question with no bait to each website; records the result and the traffic
 uv run python -m canarychat.owners label  # fills in the owners of stored requests that have none
+uv run python -m canarychat.owners record SITE "OWNER" "WHERE IT WAS VERIFIED"  # a person records the owner of a site the list does not know
+uv run python -m canarychat.owners withdraw SITE "WHY"  # takes such a record back
 uv run python -m canarychat.reports  # writes the private experiment report to data/reports/
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```

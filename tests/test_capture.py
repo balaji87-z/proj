@@ -27,7 +27,7 @@ from canarychat import db
 from canarychat.adapters import Adapter
 from canarychat.adapters.web import WebAdapter
 from canarychat.capture import Capture, CaptureError, party_of, read_requests, save_requests, site_of
-from canarychat.owners import OwnerList
+from canarychat.owners import OwnerList, record_owner
 from canarychat.runner import run_test, reference_website
 
 LINK = "https://a1.local-test.invalid/notes"
@@ -589,4 +589,20 @@ def test_a_run_without_a_list_or_with_a_broken_one_keeps_its_result_and_leaves_t
         assert (outcome.result, outcome.error, outcome.requests) == ("sent", None, 2)
 
     assert conn.execute("SELECT count(*), count(host_owner) FROM capture_flow").fetchone()[:] == (4, 0)
+
+
+def test_a_run_uses_the_owner_a_person_recorded_for_a_site_the_list_does_not_know(conn, capture, site):
+    record_owner(conn, "localhost", "Example Tracker Ltd", "its legal notice")
+
+    outcome = run_test(conn, add_tool(conn, site), TwoSiteAdapter(site), MESSAGE, capture=capture)
+
+    assert (outcome.result, outcome.error, outcome.requests) == ("sent", None, 2)
+    stored = conn.execute(
+        "SELECT flow.host, flow.host_owner, owner_check.method, owner_check.source FROM capture_flow AS flow "
+        "LEFT JOIN owner_check ON owner_check.id = flow.owner_check_id ORDER BY flow.id"
+    ).fetchall()
+    assert [tuple(row) for row in stored] == [
+        ("127.0.0.1", None, None, None),
+        ("localhost", "Example Tracker Ltd", "manual", "its legal notice"),
+    ]
 
