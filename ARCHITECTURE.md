@@ -1,6 +1,6 @@
 # Architecture
 
-Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
+Last updated 2026-11-29. This is the planned design. Built so far: the database (DATA-MODEL.md), the web adapter with five sites, the part of the runner that records a run, traffic capture for browser runs with first party and third party labels and the owners of the hosts, the recording of canary events with the control checks and the self-test (tried with made-up local bait only; no real receiver is connected), and the private experiment report, which sorts the records into verified evidence, observations that are not evidence yet, and complete, incomplete, failed or blocked tests. The runner does not send bait yet, so every test so far is incomplete.
 Requirement IDs such as B1 or W5 refer to PRD.md.
 
 ## 1. The parts
@@ -57,6 +57,7 @@ Requirement IDs such as B1 or W5 refer to PRD.md.
 | Message writer | An AI model writes a realistic message with a placeholder; the bait is inserted afterwards | B5, R5 |
 | Adapter | Knows how to talk to one kind of tool. One small file per tool | R1 to R4, R7 |
 | Traffic capture | Records every request that leaves the test browser while the message is sent | W1 |
+| Host owners | Names the company that owns each host a captured request went to, or leaves it unknown when that cannot be verified | W1 |
 | Canary receivers | The fake places the bait points to. They log every access | W2, W3 |
 | Matcher | Links an access to the bait, the message and the tool | W4 |
 | Classifier | Gives each event a class and each tool a result level, using the evidence rules | W5, A1 |
@@ -65,7 +66,7 @@ Requirement IDs such as B1 or W5 refer to PRD.md.
 | Evidence report | Private report for the tool maker and app store | O3 |
 | Leak board, block list | Public pages and files built from published findings and test counts | O1, O2, O4 |
 
-The notifier and the summary writer sit after the classifier; they are left out of the drawing to keep it small.
+The notifier and the summary writer sit after the classifier, and host owners sit after traffic capture; they are left out of the drawing to keep it small.
 Later parts, not in version 1.0: the Android adapter (R4), provider tracing (A3) and more languages (O5).
 
 ## 3. One test, step by step
@@ -104,7 +105,8 @@ How capture works for a browser run:
 2. The test browser is started with that proxy, so every request goes through it, HTTPS included. The proxy signs each site with its own certificate; the test browser accepts that, and the proxy still checks each site's real certificate.
 3. When the browser has closed, the proxy is stopped. The full traffic of the test is in one file, `data/traffic/run-<run ID>.flows`.
 4. One capture_flow record is stored per request: time, method, host, path, and where to find the full request in the file.
-   For a website, each record is labelled first party (the host is on the tested website's own site) or third party (any other site). A site is the registered name according to the Public Suffix List, so `api.example.com` and `www.example.com` are one site. The label compares names, not owners: a tool's own second domain is labelled third party, and the owner of each host is still to be filled in.
+   For a website, each record is labelled first party (the host is on the tested website's own site) or third party (any other site). A site is the registered name according to the Public Suffix List, so `api.example.com` and `www.example.com` are one site. The label compares names, not owners: a tool's own second domain is labelled third party, so "Shares prompts" also needs an owner that is known and is not the tool's own.
+   The owner of each host is then filled in where it can be verified: the registered name of the host is listed under exactly one company in the ownership list, or the host is on the tool's own site and the tool record names its operator. Nothing is guessed from how a name looks; a name under a shared hosting ending such as `github.io` and an IP address stay unknown. The list is fetched by hand into `data/owners/`; a run uses the copy on disk and fetches nothing.
 5. Each request is searched for the bait: in the address, the headers, the body and the messages the browser sent on a WebSocket. The bait is found as it is, URL-encoded, escaped as in JSON, or in base64. Bait that was encoded another way, encrypted or split up is not found, so "not seen" is weaker than "seen".
 
 The proxy keeps its certificate and settings in `data/mitmproxy/`. Nothing outside the project folder is read or changed: no system proxy, no system certificate store.

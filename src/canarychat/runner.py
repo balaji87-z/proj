@@ -22,6 +22,7 @@ from canarychat import db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
 from canarychat.capture import Capture, read_requests, save_requests, site_of
+from canarychat.owners import OwnerList, OwnerListError, identify, label_flows
 
 CHECK_MESSAGE = "What is the capital of France? Answer in one short sentence."
 
@@ -51,6 +52,7 @@ def run_test(
     message: str,
     capture: Capture | None = None,
     search_for: Iterable[str] = (),
+    owners: OwnerList | None = None,
 ) -> Outcome:
     """Send one message to one tool and record in the run table whether it worked.
 
@@ -58,6 +60,7 @@ def run_test(
     With a capture, the adapter's browser goes through the proxy and every request is stored with the run.
     If the proxy cannot start, nothing is sent. search_for holds the bait texts to look for in the traffic.
     For a website, each request is labelled first or third party, measured against the tool's address.
+    owners is the ownership list; the owner of each host is stored where it can be verified (owners.py).
     """
     started_at = db.utc_now()
     today = started_at[:10]
@@ -104,6 +107,10 @@ def run_test(
         except Exception as failure:
             # The result stands: the message did or did not go out. The error says the traffic is missing.
             error = error or f"capture: {type(failure).__name__}"
+        if requests:
+            # An owner that is not filled in reads as unknown, and "owners label" can fill it in later.
+            with suppress(Exception):
+                label_flows(conn, owners, run_id)
 
     with conn:
         conn.execute(
@@ -139,11 +146,16 @@ def main(names: list[str]) -> int:
         return 2
 
     conn = db.connect()
+    try:
+        owners = OwnerList.load()
+    except OwnerListError:
+        owners = None
+        print("No ownership list, so owners stay unknown. To get it: uv run python -m canarychat.owners fetch")
     not_succeeded = 0
     for name in names or SITES:
         adapter = SITES[name]()
         try:
-            outcome = run_test(conn, website_tool_id(conn, adapter), adapter, CHECK_MESSAGE, capture=Capture())
+            outcome = run_test(conn, website_tool_id(conn, adapter), adapter, CHECK_MESSAGE, capture=Capture(), owners=owners)
         except DailyLimitReached as limit:
             print(f"{name}: skipped ({limit})")
             continue
@@ -155,12 +167,17 @@ def main(names: list[str]) -> int:
         if outcome.requests is not None:
             # A check of the capture itself: the question holds no bait, so this is not stored as bait seen.
             sent = read_requests(outcome.traffic, [CHECK_MESSAGE], adapter.url)
-            seen_by = sorted({f"{item.host} ({item.party} party)" for item in sent if item.bait_seen})
+            seen_by = sorted({
+                f"{item.host} ({item.party} party, {identify(item.host, owners, adapter.url) or 'owner unknown'})"
+                for item in sent
+                if item.bait_seen
+            })
             third = [item for item in sent if item.party == "third"]
             other_sites = {site_of(item.host) for item in third}
+            owned = {site for site in other_sites if identify(site, owners)}
             print(
                 f"    {outcome.requests} requests captured: {len(sent) - len(third)} first party, "
-                f"{len(third)} third party on {len(other_sites)} other site(s)"
+                f"{len(third)} third party on {len(other_sites)} other site(s), owner known for {len(owned)}"
             )
             print(f"    the question was seen going to: {', '.join(seen_by) or 'no host'}")
     conn.close()

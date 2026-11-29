@@ -86,7 +86,7 @@ One row per network request seen during a run.
 | id, run_id | Links |
 | time, method, host, path | The request |
 | party | first or third, set when the request is stored. first: the host is on the same site as the tested website (the tool's address), where a site is the registered name from the Public Suffix List, so `www.example.com` and `api.example.com` are one site. third: any other site. Empty when the tool is not a website |
-| host_owner | Owner of the domain. Empty until the host has been labelled. The party label compares names only: a tool's own second domain is also labelled third, so "Shares prompts" needs the owner as well |
+| host_owner | The company that owns the host. Empty means unknown: the owner could not be verified. Filled after capture, and only where it is empty, in two cases: the registered name of the host is listed under exactly one company in the ownership list (DuckDuckGo Tracker Radar), or the host is on the tool's own site and the tool record names the operator. The party label compares names only: a tool's own second domain is also labelled third, so "Shares prompts" needs an owner that is known and is not the tool's own |
 | bait_seen, bait_encoding | Whether the bait appears in the request, and in which encoding: plain, url, json or base64. Empty when the request was not searched |
 | raw_ref | Pointer to the full saved request: the traffic file of the run, then `#`, then the ID of the request inside it |
 

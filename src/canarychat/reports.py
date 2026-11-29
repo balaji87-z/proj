@@ -5,6 +5,7 @@ Public outputs are built only from published findings and test counts.
 So far: the private experiment report. It sorts what the database holds into verified evidence,
 observations that are not evidence yet, and tests that are complete, incomplete, failed or blocked.
 It gives no result level, and it never prints a bait value, a message, an answer or a request path.
+Where a host is shown, its owner is shown with it, or "owner unknown" when that could not be verified.
 
     uv run python -m canarychat.reports     # writes data/reports/experiment-<date>.md and prints it
 """
@@ -15,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from canarychat import db
+from canarychat.capture import site_of
 from canarychat.classifier import control_status
 from canarychat.receivers import self_test_status
 
@@ -88,13 +90,23 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
         "",
         *_open_tests(tests),
         "",
-        "## 7. Limits",
+        "## 7. Where the test browser's requests went",
+        "",
+        *_contacts(conn, until),
+        "",
+        "## 8. Limits",
         "",
         "- No canary event is not proof that nothing leaked. A leak that never uses the bait is not seen.",
         "- Traffic shows only what leaves our test browser, not what a tool's own server passes on.",
         (
             "- First party and third party compare the site of a host with the site of the tested website. "
-            "They do not say who owns a host, so traffic counts as verified only when the owner is filled in."
+            "They do not say who owns a host, so traffic counts as verified only when the owner is known "
+            "and is not the tool's own."
+        ),
+        (
+            "- An owner is the company that the ownership list (DuckDuckGo Tracker Radar) names for the registered "
+            "name of the host, or the tool's operator for the tool's own site. The list can be wrong or out of date, "
+            "so a person confirms the owner before any claim. Which copy of the list gave a name is not stored."
         ),
         "- Whether the saved raw traffic and raw alerts still exist on disk is not checked here.",
     ]
@@ -138,8 +150,9 @@ def _tests(conn, until):
 
 def _traffic(conn, until):
     """Bait seen in traffic to a host that is not the tool's own, per tool and host."""
+    own = _own_owners(conn, until)
     rows = conn.execute(
-        "SELECT tool.name AS tool, flow.host, flow.host_owner, flow.party, "
+        "SELECT tool.id AS tool_id, tool.name AS tool, flow.host, flow.host_owner, flow.party, "
         "count(DISTINCT flow.run_id) AS runs, min(flow.time) AS first, max(flow.time) AS last "
         "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
         "WHERE flow.bait_seen = 1 AND flow.party IS NOT 'first' AND flow.time <= ? "
@@ -154,9 +167,11 @@ def _traffic(conn, until):
         if row["host_owner"] is None:
             # A third party label says only that the host is on another site than the tool's.
             problems.append("the owner of this host is not known")
+        elif row["host_owner"].casefold() in own.get(row["tool_id"], ()):
+            problems.append("this host has the same owner as the tool, so it does not show another company")
         if row["runs"] < RUNS_NEEDED:
             problems.append(f"seen in {row['runs']} run; {RUNS_NEEDED} separate runs are needed")
-        owner = f" ({row['host_owner']})" if row["host_owner"] else ""
+        owner = f" ({row['host_owner'] or _UNKNOWN})"
         items.append({
             "kind": "Traffic",
             "tool": row["tool"],
@@ -165,6 +180,79 @@ def _traffic(conn, until):
             "problems": problems,
         })
     return items
+
+
+_UNKNOWN = "owner unknown"
+
+
+def _own_owners(conn, until):
+    """For each tool, the names under which the tool itself appears as an owner, in lower case."""
+    own = {}
+    rows = conn.execute(
+        "SELECT id AS tool_id, operator AS name FROM tool WHERE operator IS NOT NULL "
+        "UNION SELECT run.tool_id, flow.host_owner FROM capture_flow AS flow JOIN run ON run.id = flow.run_id "
+        "WHERE flow.party = 'first' AND flow.host_owner IS NOT NULL AND flow.time <= ?",
+        (until,),
+    )
+    for row in rows:
+        if row["name"].strip():
+            own.setdefault(row["tool_id"], set()).add(row["name"].strip().casefold())
+    return own
+
+
+def _contacts(conn, until):
+    """Per tool, where every captured request went: its own site, other owners, and sites nobody could name."""
+    own = _own_owners(conn, until)
+    rows = conn.execute(
+        "SELECT tool.id AS tool_id, tool.name AS tool, flow.host, flow.host_owner, flow.party, "
+        "count(*) AS requests, group_concat(DISTINCT flow.run_id) AS runs "
+        "FROM capture_flow AS flow JOIN run ON run.id = flow.run_id JOIN tool ON tool.id = run.tool_id "
+        "WHERE flow.time <= ? GROUP BY tool.id, flow.host, flow.host_owner, flow.party ORDER BY tool.name, tool.id",
+        (until,),
+    ).fetchall()
+    if not rows:
+        return ["No traffic has been captured."]
+    tools = {}
+    for row in rows:
+        tool = tools.setdefault(row["tool_id"], {
+            "name": row["tool"], "runs": set(), "first": 0, "third": 0, "unlabelled": 0, "owners": set(), "unknown": set(),
+        })
+        tool["runs"].update(row["runs"].split(","))
+        tool[{"first": "first", "third": "third"}.get(row["party"], "unlabelled")] += row["requests"]
+        if row["party"] == "first":
+            continue
+        if row["host_owner"] is None:
+            tool["unknown"].add(site_of(row["host"]) or row["host"])
+        elif row["host_owner"].casefold() in own.get(row["tool_id"], ()):
+            tool["owners"].add(f"{row['host_owner']} (the tool's own owner)")
+        else:
+            tool["owners"].add(row["host_owner"])
+    table = _table(
+        ["Tool", "Runs", "Requests to its own site", "Requests to other sites", "Owners of the other sites", "Other sites, owner unknown"],
+        [
+            [
+                tool["name"],
+                len(tool["runs"]),
+                tool["first"],
+                f"{tool['third']}" + (f" (and {tool['unlabelled']} with no first or third party label)" if tool["unlabelled"] else ""),
+                ", ".join(sorted(tool["owners"], key=str.casefold)) or "none",
+                f"{len(tool['unknown'])}: {', '.join(sorted(tool['unknown']))}" if tool["unknown"] else "0",
+            ]
+            for tool in tools.values()
+        ],
+    )
+    return [
+        (
+            "Every request of the test runs is counted here, whether or not bait was in it. This is not evidence: "
+            "a request says nothing about what was in it, and the browser's own background requests are counted too."
+        ),
+        (
+            "An owner is named only when the ownership list names the site, or for the tool's own site when the tool "
+            "record names its operator. Unknown means the owner could not be verified, not that there is none."
+        ),
+        "",
+        *table,
+    ]
 
 
 def _events(conn, until):

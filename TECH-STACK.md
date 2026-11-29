@@ -16,7 +16,7 @@ Rule for choosing: free, well known, and already used by the earlier studies whe
 | Bait, later | Own domain on the same Cloudflare Worker | One unique address per bait, created by code | Small rented server |
 | AI model for messages and summaries | A local model through Ollama | Free; bait and evidence never leave the machine | Paid API (not for anything that contains bait) |
 | First party or third party | The Public Suffix List, through tldextract with the copy of the list that comes inside the package | Says where the registered name of a host ends (`co.uk`, `github.io`); used offline, nothing is fetched or cached | Comparing the last two labels of the name, which is wrong for such endings |
-| Domain ownership data | DuckDuckGo Tracker Radar and Disconnect list | Used by the UC Davis study to tell first party from third party | Manual labelling |
+| Domain ownership data | The entity list of DuckDuckGo Tracker Radar, kept in `data/owners/` and not in this repository | Used by the UC Davis study to tell first party from third party; about 19,000 companies and 38,000 sites | The Disconnect list (not used yet); manual labelling |
 | Scheduling | The operating system's scheduler (launchd or cron) | Nothing extra to run | A workflow tool |
 | Leak board | Static HTML built by a script, on static hosting | No server to attack | A web application |
 | Tests | pytest | Standard | |
@@ -24,6 +24,7 @@ Rule for choosing: free, well known, and already used by the earlier studies whe
 
 ## Notes
 
+- The Tracker Radar data is licensed CC BY-NC-SA 4.0: the source must be named, the use must be non-commercial, and changed copies must keep the same licence. That is why the list is fetched to the private data folder and not committed. Owner names shown in public must name the source.
 - The AI model that writes messages must be local or must never be given bait. A paid API would itself be an AI provider that sees the prompt.
 - Canarytokens AWS key alerts arrive 2 to 30 minutes after use. The matcher must allow for that.
 - Free Canarytokens AWS keys can be recognised as bait without being used (RESEARCH.md section 3). Self-hosted Canarytokens or keys from an own AWS account avoid that; both need an AWS account and a check of AWS rules.

@@ -178,12 +178,69 @@ def test_traffic_to_the_tools_own_server_or_to_an_unknown_owner_is_not_verified(
     report = build_report(conn, now=at(5, days=1))
 
     assert count(report, "Verified evidence") == 0
-    assert "mystery.invalid in 2 run(s) |" in section(report, 4)
+    assert "mystery.invalid (owner unknown) in 2 run(s) |" in section(report, 4)
     assert "this host has no first or third party label; the owner of this host is not known" in section(report, 4)
     # The automatic third party label means another site, which is not yet another company.
-    assert "other-site.invalid in 2 run(s) |" in section(report, 4)
+    assert "other-site.invalid (owner unknown) in 2 run(s) |" in section(report, 4)
     assert section(report, 4).count("the owner of this host is not known") == 2
     assert "own-server" not in report and "quiet.ads" not in report
+
+
+@pytest.mark.parametrize("operator, own_site_owner, second_site_owner", [
+    (None, "Alpha Chat GmbH", "Alpha Chat GmbH"),  # the list names the tool's site and its second site alike
+    ("Alpha Chat GmbH", None, "alpha chat gmbh"),  # the tool record names the operator; capital letters play no part
+])
+def test_traffic_to_a_second_site_of_the_tools_own_owner_is_not_verified(conn, operator, own_site_owner, second_site_owner):
+    tool = add_tool(conn, "alpha-chat")
+    with conn:
+        conn.execute("UPDATE tool SET operator = ? WHERE id = ?", (operator, tool))
+    for index in range(2):
+        run = add_run(conn, tool, days=index)
+        add_bait_message(conn, run, f"a{index}", days=index)
+        add_flow(conn, run, "api.alpha-chat.invalid", party="first", owner=own_site_owner)
+        add_flow(conn, run, "alpha-static.invalid", party="third", owner=second_site_owner)
+        add_flow(conn, run, "track.ads.invalid", party="third", owner="Example Ads Ltd")
+
+    report = build_report(conn, now=at(5, days=1))
+
+    assert count(report, "Verified evidence") == 1 and "track.ads.invalid (Example Ads Ltd) in 2 run(s)" in section(report, 3)
+    assert f"alpha-static.invalid ({second_site_owner}) in 2 run(s)" in section(report, 4)
+    assert "this host has the same owner as the tool, so it does not show another company" in section(report, 4)
+    assert "alpha-static" not in section(report, 3)
+
+
+def test_the_report_lists_who_each_tools_requests_went_to_and_says_unknown_where_no_owner_is_verified(conn):
+    alpha, beta = add_tool(conn, "alpha-chat"), add_tool(conn, "beta-chat")
+    for index in range(2):
+        run = add_run(conn, alpha, days=index)
+        add_flow(conn, run, "api.alpha-chat.invalid", party="first", owner="Alpha Chat GmbH", bait_seen=None)
+        add_flow(conn, run, "alpha-static.invalid", party="third", owner="Alpha Chat GmbH", bait_seen=None)
+        add_flow(conn, run, "px.ads.invalid", party="third", owner="Example Ads Ltd", bait_seen=None)
+        add_flow(conn, run, "eu.px.ads.invalid", party="third", owner="Example Ads Ltd", bait_seen=None)
+        add_flow(conn, run, "a.mystery.invalid", party="third", owner=None, bait_seen=None)
+        add_flow(conn, run, "b.mystery.invalid", party="third", owner=None, bait_seen=None)
+        add_flow(conn, run, "203.0.113.9", party="third", owner=None, bait_seen=None)
+    run = add_run(conn, beta)
+    add_flow(conn, run, "www.beta-chat.invalid", party="first", owner=None, bait_seen=None)
+    add_flow(conn, run, "old-row.invalid", party=None, owner=None, bait_seen=None)
+
+    contacts = section(build_report(conn, now=at(5, days=1)), 7)
+
+    assert (
+        "| alpha-chat | 2 | 2 | 12 | Alpha Chat GmbH (the tool's own owner), Example Ads Ltd | 2: 203.0.113.9, mystery.invalid |"
+    ) in contacts
+    assert "| beta-chat | 1 | 1 | 0 (and 1 with no first or third party label) | none | 1: old-row.invalid |" in contacts
+    assert "This is not evidence" in contacts and "Unknown means the owner could not be verified" in contacts
+    assert SECRET_PATH not in contacts
+    # A request the report's date does not reach yet is left out.
+    assert "| alpha-chat | 1 | 1 | 6 |" in section(build_report(conn, now=at(5)), 7)
+    assert count(build_report(conn, now=at(5, days=1)), "Verified evidence") == 0
+
+
+def test_without_traffic_the_report_says_so(conn):
+    add_run(conn, add_tool(conn, "alpha-chat"))
+
+    assert "No traffic has been captured." in section(build_report(conn, now=at(5)), 7)
 
 
 def test_a_used_password_is_verified_when_every_database_check_passes(conn):

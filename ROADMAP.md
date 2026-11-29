@@ -37,7 +37,7 @@ Check: for each of the 5 sites, a list of the companies its page sent the messag
 Needs from the owner: an email address where alarms are sent.
 
 State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3). The web adapter sent a question with no bait to each of the 5 sites with traffic capture on, and read the answer.
-For step 4, each captured request now says whether it went to the tested site or to another site. That gives a list of sites, not yet a list of companies: the owner of each site is still to be looked up.
+For step 4, each captured request now says whether it went to the tested site or to another site, and names the company that owns the other site where the ownership list knows it. The private report lists these companies for each tool. A site the list does not know is shown as "owner unknown" and is still to be looked up by hand.
 
 ## Release 2: version 0.1 (websites)
 
@@ -61,12 +61,12 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 | 1. Database | Built |
 | 2. Bait maker | Partly: bait can be stored; nothing makes the values yet |
 | 3. Web adapter | Partly: the adapter and 5 of 20 sites; it does not send bait or save the message yet |
-| 4. Traffic capture | Partly: every request of a browser run is saved, searched for the bait and labelled first party or third party against the website being tested. The label compares sites (the registered name, from the Public Suffix List), not owners: a tool's own second domain is labelled third party. The owner of each host is not filled in yet, and the report counts traffic as verified only when it is |
+| 4. Traffic capture | Built for website runs: every request is saved, searched for the bait, labelled first party or third party against the website being tested, and given an owner where one can be verified. The owner comes from an exact match of the host's registered name in the DuckDuckGo Tracker Radar entity list, or from the tool record for the tool's own site; in every other case it stays unknown. The report counts traffic as verified only when the owner is known and is not the tool's own. Open: a way to record an owner that a person has looked up for a site the list does not know; which copy of the list gave a name is not stored; the list can be wrong, so a person confirms the owner before any claim |
 | 5. Receivers and matcher | Partly: an alert in hand is recorded and traced to its tool; no real receiver is connected |
 | 6. Classifier | Partly: control alarm, self-test and the control checks; the other six classes and the result levels are missing |
 | 7. Daily runs | Partly: the daily limit and the recording of failed and blocked runs; no schedule, retry or breakage report |
 | 8. Alarm notification | Not started |
-| 9. Private report | Built in a basic form |
+| 9. Private report | Built in a basic form. It also lists, for each tool, the owners of the sites its test runs contacted, with "owner unknown" where none is verified |
 
 ## Release 3: version 0.2 (Telegram bots and extensions)
 

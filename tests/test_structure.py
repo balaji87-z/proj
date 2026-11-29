@@ -13,6 +13,7 @@ PARTS = [
     "adapters.telegram",
     "adapters.extension",
     "capture",
+    "owners",
     "receivers",
     "db",
     "matcher",

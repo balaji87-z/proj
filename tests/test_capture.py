@@ -27,6 +27,7 @@ from canarychat import db
 from canarychat.adapters import Adapter
 from canarychat.adapters.web import WebAdapter
 from canarychat.capture import Capture, CaptureError, party_of, read_requests, save_requests, site_of
+from canarychat.owners import OwnerList
 from canarychat.runner import run_test, reference_website
 
 LINK = "https://a1.local-test.invalid/notes"
@@ -553,3 +554,39 @@ def test_a_tool_that_is_not_a_website_gets_no_labels(conn, capture, site):
     assert (outcome.result, outcome.error, outcome.requests) == ("sent", None, 1)
     assert reference_website(conn, tool) is None
     assert [tuple(row) for row in conn.execute("SELECT host, party FROM capture_flow")] == [("127.0.0.1", None)]
+
+
+class TwoSiteAdapter(FakeAdapter):
+    """Stands in for a page that calls its own site and one other site."""
+
+    def __init__(self, address):
+        super().__init__()
+        self.address = address
+
+    def send(self, message):
+        through(self.proxy, f"{self.address}/hello")
+        through(self.proxy, f"{self.address.replace('127.0.0.1', 'localhost')}/track")
+
+
+def test_a_run_stores_the_owner_of_each_host_that_the_list_names(conn, capture, site):
+    tool = add_tool(conn, site)
+    listed = OwnerList({"localhost": "Example Tracker Ltd"})
+
+    outcome = run_test(conn, tool, TwoSiteAdapter(site), MESSAGE, capture=capture, owners=listed)
+
+    assert (outcome.result, outcome.error, outcome.requests) == ("sent", None, 2)
+    stored = conn.execute("SELECT host, party, host_owner FROM capture_flow ORDER BY id").fetchall()
+    assert [tuple(row) for row in stored] == [("127.0.0.1", "first", None), ("localhost", "third", "Example Tracker Ltd")]
+
+
+def test_a_run_without_a_list_or_with_a_broken_one_keeps_its_result_and_leaves_the_owners_unknown(conn, capture, site):
+    class BrokenList:
+        def owner_of(self, host):
+            raise RuntimeError(f"cannot look up {host}")
+
+    for number, owners in enumerate([None, BrokenList()]):
+        outcome = run_test(conn, add_tool(conn, f"{site}/{number}"), TwoSiteAdapter(site), MESSAGE, capture=capture, owners=owners)
+        assert (outcome.result, outcome.error, outcome.requests) == ("sent", None, 2)
+
+    assert conn.execute("SELECT count(*), count(host_owner) FROM capture_flow").fetchone()[:] == (4, 0)
+
