@@ -58,14 +58,14 @@ def test_nothing_may_be_sent_until_the_links_are_stored_and_the_self_test_alarm_
     assert len(before_store) == 1 and "not stored as bait yet: control, self_test, tool.deepai" in before_store[0]
     assert len(before_self_test) == 1 and "the alarm of the self-test link is not recorded" in before_self_test[0]
     assert after_late_alarm == before_self_test
-    assert sending_blockers(conn, entries) == []
+    assert sending_blockers(conn, entries, now=at(57)) == []
     assert "madeup" not in " ".join(before_store + before_self_test)
 
 
 def test_a_control_alarm_stops_all_sending(conn, ready):
     record_event(conn, Alert(link(CONTROL), "link_open", at(30), '{"memo": "cc-test-0"}'))
 
-    (blocker,) = sending_blockers(conn, ready)
+    (blocker,) = sending_blockers(conn, ready, now=at(40))
 
     assert "a control alarm is recorded" in blocker
 
@@ -327,7 +327,7 @@ def test_send_bait_refuses_an_adapter_that_is_not_the_one_of_the_links_website(c
             send_bait(conn, "deepai", bait, adapter, NoCapture())
 
     assert FakeSite.opened == [] and conn.execute("SELECT count(*) FROM run").fetchone()[0] == 0
-    assert send_bait(conn, "deepai", bait, runner.SITES["deepai"](), NoCapture()).succeeded
+    assert send_bait(conn, "deepai", bait, runner.SITES["deepai"](), NoCapture(), now=at(20)).succeeded
 
 
 def test_send_bait_itself_refuses_while_a_control_alarm_or_an_isolation_fault_is_on_record(conn, ready, monkeypatch):
@@ -348,7 +348,7 @@ def test_send_bait_itself_refuses_while_a_control_alarm_or_an_isolation_fault_is
         send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), runner.SITES["deepai"](), NoCapture())
 
     assert FakeSite.opened == [] and conn.execute("SELECT count(*) FROM message").fetchone()[0] == 0
-    blockers = sending_blockers(conn, ready)
+    blockers = sending_blockers(conn, ready, now=at(40))
     assert len(blockers) == 2 and "a control alarm is recorded" in blockers[0] and "in the traffic of run 1" in blockers[1]
 
 
@@ -361,7 +361,7 @@ def test_a_link_that_was_opened_before_it_was_sent_is_not_given_out(conn, ready)
 
     assert "madeup" not in str(refused.value)
     assert site_bait(conn, ready, "toolbaz").link == link(SITE_NUMBER["toolbaz"])
-    blockers, sites = runner.bait_plan(conn, ready, ["deepai", "toolbaz"])
+    blockers, sites = runner.bait_plan(conn, ready, ["deepai", "toolbaz"], now=at(30))
     assert blockers == [] and "opened before it was sent" in sites["deepai"] and sites["toolbaz"].site == "toolbaz"
 
 
@@ -535,7 +535,7 @@ def test_a_capture_that_cannot_start_means_no_bait_is_typed(tmp_path, monkeypatc
     monkeypatch.setattr(runner, "SITES", {"deepai": local_site(server, "deepai")})
     broken = Capture(tmp_path / "traffic", tmp_path / "mitmproxy", options=["mode=no-such-mode"])
 
-    outcome = send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), runner.SITES["deepai"](), broken)
+    outcome = send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), runner.SITES["deepai"](), broken, now=at(20))
 
     assert (outcome.result, outcome.error) == ("failed", "capture: CaptureError")
     assert server.received == [] and conn.execute("SELECT count(*) FROM message").fetchone()[0] == 0

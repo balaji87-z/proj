@@ -19,6 +19,7 @@ The five websites are the ones that have an adapter: deepai, toolbaz, aichatting
 
 - An email address for the alarms. Use a separate address for the project, not a personal one (THREAT-MODEL.md, threat 12). Canarytokens sees this address.
 - About 20 minutes, in one sitting. The self-test link must be opened within 45 minutes of step 4.
+- The self-test and the sending on one day. A self-test allows sending on its own day only, and that day ends where either clock ends it: at midnight UTC, and at midnight on this computer. So do not start shortly before either midnight. In India, midnight UTC is 05:30 in the morning.
 - `uv sync` done once (README.md).
 
 ## 3. Rules that keep the bait worth something
@@ -98,6 +99,7 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
 
    - Passed: the alarm path works, and the private report shows the self-test of that day as passed. The saved email is kept inside the event as its raw record.
    - Given the same email again, in the same or another saved form, the command adds nothing and says so.
+   - Passed counts for that day only. On a later day, or after either midnight (section 2), the plan and the sending say that the self-test alarm is not from today, and open no website. The same holds when the email is recorded a day late: it is kept as a true record, and the command says that it allows no sending. Make a new self-test link, put it in the file in place of the old one, run `store`, open it and record its alert.
    - No email after 45 minutes: look in the spam folder, then at the management page of the token. Do not go on to send bait: an alarm that does not arrive means real alarms would be lost too.
    - The link was opened too late: the alert is recorded, because something did open the link, but it does not count as the self-test. Make a new self-test link, put it in the file in place of the old one, run `store` again and open it in time.
 
@@ -128,6 +130,7 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
    What keeps the links apart:
 
    - Nothing is sent until all seven links are stored and the self-test alarm is recorded (step 5), and nothing is sent ever again once a safety stop is on record (section 7).
+   - Nothing is sent unless the self-test alarm is from today: the same day as the sending, both in UTC and by this computer's clock, and not later than now. A self-test from yesterday allows nothing. This is checked before any website is opened, and again before each website, so a command for all five that runs past midnight stops at the website where the day turned. A website that was refused this way keeps its link.
    - A link that was opened before it was sent is not given out: an alarm on it could not be put down to the website. Make a new link for that entry (section 6).
    - A website gets the link of its own entry in the file and no other. The control link and the self-test link are not entries for a website, so they cannot be picked.
    - Before any browser opens, the message is checked: it must hold its own link, and no part of any other stored link. A message with the control link is refused by name, and the database refuses it as well.
@@ -175,6 +178,9 @@ The self-test command refuses an alert, and records nothing, in these cases:
 | The reminder is not the memo of the self-test entry | The alert and the file disagree about which link this is. Do not record it |
 | The alert is from before this self-test link was stored | The link was opened before step 4. Make a new self-test link and start again from step 4 |
 | The alert gives no, or more than one, Canarytoken ID, reminder, date or time | The file is not one whole alert. Save the message again |
+| The time in the alert names a time zone that is neither UTC nor an offset | The day of the alert cannot be told from a name such as IST or PST. Canarytokens gives UTC; save the message again, unchanged |
+
+The time in an alert is read in the zone it names: no zone, UTC or GMT is UTC, and an offset such as +05:30 is moved to UTC, which can move it to another day. A time with AM or PM is read by the 12-hour clock.
 
 The command cannot prove that an email came from Canarytokens. It trusts the saved file, so save the message as it arrived and never type one by hand.
 

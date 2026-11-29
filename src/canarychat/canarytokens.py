@@ -7,6 +7,8 @@ When the person has opened the self-test link, Canarytokens sends an alert email
 that email is read here, matched to the stored self-test link by its token, and recorded as the
 self-test alarm. An alert for the control link is recorded as a control alarm, and with it the
 safety stop: from then on no bait is sent from this database. An alert for a website link is refused.
+A self-test alarm allows bait to be sent on its own day only: the same day as the sending, both in UTC
+and by the clock of this computer (same_day, self_test_blocker).
 
 Nothing here uses the internet: no link is opened, no website is contacted and no bait is sent.
 No output and no error quotes a link, a token or an address, so what a command prints can be shared.
@@ -331,7 +333,9 @@ ALERT_MAX_BYTES = 2_000_000
 # The rest is for a clock at Canarytokens that differs a little from ours.
 ALERT_CLOCK_SLACK = timedelta(minutes=2)
 _DATE = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})")
-_TIME = re.compile(r"(\d{1,2}):(\d{2})(?!\d)")
+_TIME = re.compile(r"(\d{1,2}):(\d{2})(?::\d{2})?(?!\d)")
+_HALF_DAY = re.compile(r"\s*([ap])\.?m\b\.?", re.IGNORECASE)
+_OFFSET = re.compile(r"(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?", re.IGNORECASE)
 # A saved email has some of these; the text of an alert copied out of a mail program has none.
 _MAIL_HEADERS = ("Received", "MIME-Version", "Message-ID", "From", "To")
 # The labels an alert puts above its values. A label with nothing under it is followed by the next label.
@@ -438,12 +442,7 @@ def _read_body(lines: list[str]) -> AlertMail:
     if not _TOKEN.fullmatch(token):
         raise AlertError("the Canarytoken ID in the alert is not a token (25 small letters and digits)")
     memo = " ".join(_one(lines, "reminder", "reminder").split())
-    day = _DATE.search(_one(lines, "date", "date"))
-    minute = _TIME.search(_one(lines, "time", "time"))
-    try:
-        when = datetime(*map(int, day.groups()), *map(int, minute.groups()), tzinfo=timezone.utc)
-    except (AttributeError, ValueError):
-        raise AlertError("the date and time in the alert cannot be read") from None
+    when = _alert_time(_one(lines, "date", "date"), _one(lines, "time", "time"))
     source_ip = _one(lines, "source ip", "source address", needed=False)
     try:
         source_ip = str(ipaddress.ip_address(source_ip)) if source_ip else None
@@ -451,6 +450,42 @@ def _read_body(lines: list[str]) -> AlertMail:
         source_ip = None
     client = _one(lines, "user agent", "user agent", needed=False)
     return AlertMail(token, memo, db.utc_text(when), source_ip, " ".join(client.split())[:500] if client else None)
+
+
+def _alert_time(date_text: str, time_text: str) -> datetime:
+    """The moment an alert names, to the minute. Its day decides whether a self-test still counts, so nothing is guessed.
+
+    Canarytokens gives the time in UTC, and a time with no zone, or with UTC, GMT or Z, is read as that.
+    A time with an offset such as +05:30 is moved to UTC, which can move it to another day. A time with
+    AM or PM is read by the 12-hour clock. A zone given by a name such as IST or PST is refused: such
+    names stand for more than one zone.
+    """
+    unreadable = AlertError("the date and time in the alert cannot be read")
+    day, minute = _DATE.search(date_text), _TIME.search(time_text)
+    if not day or not minute:
+        raise unreadable
+    hour, rest = int(minute.group(1)), time_text[minute.end():]
+    half_day = _HALF_DAY.match(rest)
+    if half_day:
+        if not 1 <= hour <= 12:
+            raise unreadable
+        hour = hour % 12 + (12 if half_day.group(1).lower() == "p" else 0)
+        rest = rest[half_day.end():]
+    zone = rest.strip().strip("()").strip()
+    offset = _OFFSET.fullmatch(zone)
+    if zone.upper() in ("", "UTC", "GMT", "Z"):
+        ahead = timedelta(0)
+    elif offset and int(offset.group(2)) <= 14 and int(offset.group(3) or 0) <= 59:
+        ahead = timedelta(hours=int(offset.group(2)), minutes=int(offset.group(3) or 0)) * (1 if offset.group(1) == "+" else -1)
+    else:
+        raise AlertError(
+            "the time in the alert names a time zone that is neither UTC nor an offset such as +05:30, "
+            "so its day cannot be told"
+        )
+    try:
+        return datetime(*map(int, day.groups()), hour, int(minute.group(2)), tzinfo=timezone(ahead))
+    except ValueError:
+        raise unreadable from None
 
 
 def read_alert(data: bytes) -> AlertMail:
@@ -663,6 +698,7 @@ def _alert_command(path: Path) -> int:
         try:
             done = record_alert(conn, data, checked.entries, setup_problem=unusable)
             day = self_test_status(conn, day=done.stored_at[:10]) if isinstance(done, Recorded) else None
+            expired = self_test_blocker(conn, bait_id=done.bait_id) if isinstance(done, Recorded) and done.counted else None
         finally:
             conn.close()
     except AlertError as refused:
@@ -688,6 +724,9 @@ def _alert_command(path: Path) -> int:
         )
         return 1
     print(f"Receiver self-test of {done.stored_at[:10]}: {day.state}. Keep the saved email; it is the raw record.")
+    if expired:
+        print(f"It does not allow sending bait now: {expired}.")
+        return 1
     return 0
 
 
@@ -721,12 +760,63 @@ def _stored_as(conn: sqlite3.Connection, entry: Entry) -> sqlite3.Row | None:
     ).fetchone()
 
 
-def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list[str]:
+def same_day(one: str, other: str) -> bool:
+    """Whether two stored times are on one calendar day, both in UTC and by this computer's clock.
+
+    Every record is dated in UTC, and the person who runs the test lives by the local clock. The two
+    calendars turn at different moments, so "yesterday" by one can be "today" by the other. Both must
+    agree that it is the same day; then no reading of "yesterday" lets a time pass as today's.
+    """
+    first, second = datetime.fromisoformat(one), datetime.fromisoformat(other)
+    in_utc = first.astimezone(timezone.utc).date() == second.astimezone(timezone.utc).date()
+    return in_utc and first.astimezone().date() == second.astimezone().date()
+
+
+_NO_SELF_TEST = (
+    "the alarm of the self-test link is not recorded, so nothing shows that an alarm would reach us "
+    "(CANARYTOKENS-SETUP.md step 5)"
+)
+
+
+def self_test_blocker(conn: sqlite3.Connection, now: str | None = None, bait_id: int | None = None) -> str | None:
+    """Why the recorded self-test does not allow sending bait now, or None when it does.
+
+    A self-test shows that an alarm reaches us on the day it was made, and says nothing about a later day.
+    So bait may go out only on the day of a self-test alarm: the same day as now, see same_day(), and
+    not later than now. The alarm counts by the time the link was opened, not by when its email was recorded.
+    bait_id names the one self-test bait to look at; without it any self-test bait serves.
+    """
+    now = now or db.utc_now()
+    alarms = [
+        row["occurred_at"]
+        for row in conn.execute(
+            "SELECT canary_event.occurred_at FROM canary_event "
+            "JOIN bait_value ON bait_value.id = canary_event.bait_value_id JOIN bait ON bait.id = bait_value.bait_id "
+            "WHERE bait.purpose = 'self_test' AND canary_event.class = 'self_test' AND (? IS NULL OR bait.id = ?) "
+            "ORDER BY canary_event.occurred_at",
+            (bait_id, bait_id),
+        )
+    ]
+    if not alarms:
+        return _NO_SELF_TEST
+    latest_allowed = datetime.fromisoformat(now) + ALERT_CLOCK_SLACK
+    if any(same_day(alarm, now) and datetime.fromisoformat(alarm) <= latest_allowed for alarm in alarms):
+        return None
+    local = datetime.fromisoformat(now).astimezone()
+    return (
+        f"the self-test alarm is from {alarms[-1]} (UTC), and that is not today: it is now {now} (UTC), "
+        f"{local:%Y-%m-%d %H:%M} by this computer's clock. A self-test allows sending on its own day only, "
+        "by both clocks. Make a new self-test link, put it in the file in place of the old one, run store, "
+        "open it and record its alert (CANARYTOKENS-SETUP.md step 5)"
+    )
+
+
+def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry], now: str | None = None) -> list[str]:
     """Why no bait may be sent to any website now. An empty list means it may.
 
     Bait goes out only when all seven links are stored, no safety stop is on record (the control bait
     has never fired and no run has had other bait in its traffic), and the self-test link has its alarm
-    recorded: without that, nothing shows that an alarm would reach us.
+    recorded and that alarm is from today: without that, nothing shows that an alarm would reach us now.
     """
     entries = list(entries)
     blockers = []
@@ -740,16 +830,9 @@ def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list
     blockers += alarm_blockers(conn)
     self_test = stored.get("self_test")
     if self_test is not None:
-        alarms = conn.execute(
-            "SELECT count(*) FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
-            "WHERE bait_value.bait_id = ? AND canary_event.class = 'self_test'",
-            (self_test["id"],),
-        ).fetchone()[0]
-        if not alarms:
-            blockers.append(
-                "the alarm of the self-test link is not recorded, so nothing shows that an alarm would reach us "
-                "(CANARYTOKENS-SETUP.md step 5)"
-            )
+        expired = self_test_blocker(conn, now, self_test["id"])
+        if expired:
+            blockers.append(expired)
     return blockers
 
 

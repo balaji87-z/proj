@@ -250,9 +250,11 @@ def website_tool_id(conn: sqlite3.Connection, adapter) -> int:
         ).lastrowid
 
 
-def bait_plan(conn: sqlite3.Connection, entries, names: Iterable[str]) -> tuple[list[str], dict[str, canarytokens.SiteBait | str]]:
+def bait_plan(
+    conn: sqlite3.Connection, entries, names: Iterable[str], now: str | None = None
+) -> tuple[list[str], dict[str, canarytokens.SiteBait | str]]:
     """What sending bait to these websites would do: what stops all of it, and per website its link or why not."""
-    blockers = canarytokens.sending_blockers(conn, entries)
+    blockers = canarytokens.sending_blockers(conn, entries, now)
     sites: dict[str, canarytokens.SiteBait | str] = {}
     for name in names:
         try:
@@ -264,13 +266,15 @@ def bait_plan(conn: sqlite3.Connection, entries, names: Iterable[str]) -> tuple[
 
 def send_bait(
     conn: sqlite3.Connection, name: str, bait: canarytokens.SiteBait, adapter: Adapter, capture: Capture,
-    owners: OwnerList | None = None,
+    owners: OwnerList | None = None, now: str | None = None,
 ) -> Outcome:
     """Send one website the message that holds its own link. The traffic is always captured.
 
     BaitError, with nothing opened, when the link or the adapter belongs to another website, or while a
     safety stop is on record: a control alarm, or other bait in the traffic of a run. The database refuses
-    the message as well. Whether the setup is complete and the self-test alarm is recorded is for the
+    the message as well. Also while no self-test alarm of today is on record: a self-test from an earlier
+    day allows nothing, and the day can turn between two websites of one command. now is the time to
+    judge that by; it is the clock's unless a test gives one. Whether the setup is complete is for the
     caller to check first (canarytokens.sending_blockers).
     """
     if bait.site != name:
@@ -280,6 +284,9 @@ def send_bait(
     alarms = canarytokens.alarm_blockers(conn)
     if alarms:
         raise BaitError(alarms[0])
+    expired = canarytokens.self_test_blocker(conn, now)
+    if expired:
+        raise BaitError(expired)
     template = template_for(list(SITES).index(name))
     return run_test(
         conn, website_tool_id(conn, adapter), adapter, write_message(template, bait.link),
