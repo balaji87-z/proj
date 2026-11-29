@@ -1,0 +1,96 @@
+# Roadmap
+
+Last updated 2026-11-28. Releases match PRD.md section 12. No dates are promised.
+Each release ends with a check. The next release starts only when the check passes.
+
+## Release 0: research and decisions
+
+Status: partly done.
+
+| Task | State |
+| --- | --- |
+| Read the Dragos study | Done |
+| Read the UC Davis study and its code | Done (README and method) |
+| Read the IMDEA study | Done (method and results; GitHub artifacts not opened) |
+| Candidate websites | 27 listed, reachability checked |
+| Candidate Telegram bots | 17 listed with user counts; 3 more needed |
+| Candidate extensions | 9 named; store IDs and 10 more needed |
+| Check each website by hand: does chat work without login? | Not done |
+| Legal questions listed | Done; lawyer check not done |
+| Decisions in PRD section 14 (eight) | Waiting for the owner |
+
+Check before release 1: 5 websites confirmed to work without login.
+Check before release 2: 20 websites confirmed, 20 bots listed, and the eight PRD decisions made.
+
+## Release 1: one-day test
+
+Goal: prove the method works end to end at the smallest size.
+
+1. Create 5 bait links by hand on Canarytokens, plus 1 control link (sent to nobody) and 1 self-test link.
+2. Open the self-test link ourselves and confirm the alarm arrives.
+3. Send one message to each of 5 websites in a clean browser with traffic capture on.
+4. Save the traffic and list every company each site contacted.
+5. Write a one-page result.
+
+Check: for each of the 5 sites, a list of where the message went; the self-test alarm arrived; the control link stayed silent.
+Needs from the owner: an email address where alarms are sent.
+
+## Release 2: version 0.1 (websites)
+
+1. Database and records from DATA-MODEL.md.
+2. Bait maker with links, fake logins and AWS keys; daily control bait and daily self-test.
+3. Web adapter and adapters for 20 websites.
+4. Traffic capture, with first party and third party labels.
+5. Canary receivers (Canarytokens, and a fake login page on a free Cloudflare Worker) and the matcher.
+6. Classifier following EVIDENCE-RULES.md.
+7. Daily scheduled runs, with retry and a breakage report.
+8. Alarm notification to the owner.
+9. Private report of results.
+
+Check: 7 days of runs with no manual work; every event matched to one tool and message; control bait silent; the self-test alarm arrives every day.
+Needs from the owner: a decision on where tests are sent from (laptop or rented server), and a free Cloudflare account.
+
+## Release 3: version 0.2 (Telegram bots and extensions)
+
+1. Telegram adapter, with link previews off.
+2. Our own control bot.
+3. Adapters for 20 bots.
+4. Extension adapter: isolated browser, one extension, stand-in chat page.
+5. 10 extensions.
+
+Check: 20 bots and 10 extensions tested daily for 7 days.
+Needs from the owner: a separate Telegram account for the project, on a second phone number that belongs to the owner.
+
+## Release 4: version 0.3 (AI parts)
+
+1. Local AI model writes varied messages with placeholders.
+2. Local AI model writes incident summaries from structured data.
+3. Check that summaries match the raw evidence.
+
+Check: 50 summaries compared by hand with the evidence, none wrong.
+
+## Release 5: version 1.0 (public)
+
+1. Evidence report template and disclosure process.
+2. Leak board and block list, built from published findings only.
+3. Open data export.
+4. Lawyer check done (ETHICS-AND-LEGAL.md section 5).
+5. The other documents: disclosure policy, test plan, runbook, security, contributing, licence, changelog.
+
+Check: PRD section 11 is met: 50 tools (20 websites, 20 bots, 10 extensions) tested daily for 30 days, at least 5 findings sent to makers, board and block list public.
+
+## Later
+
+- Android AI apps on an emulator.
+- Finding the provider behind a wrapper tool.
+- Own domain, own AWS keys, more kinds of fake service.
+- Leak board in Tamil and Hindi.
+
+## What can delay the plan
+
+| Risk | Effect |
+| --- | --- |
+| Fewer than 20 websites work without login or CAPTCHA | Version 0.1 starts with fewer sites |
+| No bait is used in the first weeks | "Leak proven" results come late; traffic results still arrive |
+| The lawyer check takes long | Version 1.0 waits; testing continues in private |
+| Sites change often | Time goes to fixing adapters |

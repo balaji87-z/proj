@@ -1,0 +1,47 @@
+# CanaryChat
+
+CanaryChat finds out which third-party AI tools leak what people type into them.
+"CanaryChat" is a working name. Status: planning. No code exists yet.
+
+## The idea in four lines
+
+1. Make a fake secret (a canary) that exists in one place only.
+2. Send it inside a normal-looking message to one AI tool.
+3. Watch where the tool sends the message, and wait.
+4. If anyone uses the fake secret, the message given to that tool has leaked.
+
+It is like marking a banknote and giving it to one shopkeeper. If the note turns up with a thief, you know where it came from.
+
+## Why
+
+- People type passwords, code, health questions and ID numbers into AI tools.
+- Dragos showed in November 2026 that even paid AI providers leak prompts: 3 were breached and did not know.
+- The small third-party tools (free AI chat sites, Telegram AI bots, AI browser extensions) are tested by nobody on a regular basis.
+
+## What it produces
+
+- A public leak board that ordinary people can read.
+- A block list for company security teams.
+- Evidence reports for tool makers and app stores.
+
+## What it never does
+
+- It never attacks a tool, logs in to anyone's system or uses stolen data.
+- It never calls a tool "safe". The best result is "No alarm so far".
+
+## Documents
+
+| File | What it covers |
+| --- | --- |
+| [PRD.md](PRD.md) | What the product must do |
+| [RESEARCH.md](RESEARCH.md) | Earlier studies and what is still open |
+| [TARGETS.md](TARGETS.md) | The tools to test first |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The parts of the system and how they connect |
+| [TECH-STACK.md](TECH-STACK.md) | The tools chosen and why |
+| [DATA-MODEL.md](DATA-MODEL.md) | What is stored |
+| [EVIDENCE-RULES.md](EVIDENCE-RULES.md) | What counts as a leak and what does not |
+| [THREAT-MODEL.md](THREAT-MODEL.md) | How the system itself could fail or be attacked |
+| [ETHICS-AND-LEGAL.md](ETHICS-AND-LEGAL.md) | What the system is allowed to do |
+| [ROADMAP.md](ROADMAP.md) | The releases, their tasks and checks |
+
+Owner: Kavin Harish.

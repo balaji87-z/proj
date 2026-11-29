@@ -1,0 +1,124 @@
+# Architecture
+
+Last updated 2026-11-28. This is the planned design. Nothing is built yet.
+Requirement IDs such as B1 or W5 refer to PRD.md.
+
+## 1. The parts
+
+```
+                 +--------------+
+                 |  Scheduler   |  starts the daily runs
+                 +------+-------+
+                        |
+        +---------------v----------------+
+        |             Runner             |  one test = one tool + one message
+        +--+-----------+-------------+---+
+           |           |             |
+   +-------v---+  +----v------+  +---v--------------+
+   | Bait maker|  | Message   |  | Adapter          |
+   |           |  | writer    |  | (web / Telegram /|
+   |           |  | (AI model)|  |  extension)      |
+   +-------+---+  +----+------+  +---+--------------+
+           |           |             |   sends the message
+           |           |             v
+           |           |      +------+-------+        +-----------+
+           |           |      | Traffic      |<------>|  AI tool  |
+           |           |      | capture      |        +-----+-----+
+           |           |      +------+-------+              |
+           v           v             v                      | later, if it leaks
+        +--+-----------+-------------+--+             +-----v-----------+
+        |            Database           |<------------+ Canary receivers|
+        +---------------+---------------+   events    | (links, logins, |
+                        |                             |  AWS key alerts)|
+                +-------v-------+                     +-----------------+
+                |    Matcher    |  event -> bait -> message -> tool
+                +-------+-------+
+                        |
+                +-------v-------+
+                |  Classifier   |  applies EVIDENCE-RULES.md
+                +-------+-------+
+                        |
+        +---------------+----------------+
+        |               |                |
+  +-----v-----+  +------v------+  +------v-------+
+  | Evidence  |  | Leak board  |  | Block list   |
+  | report    |  | (public)    |  | (public)     |
+  | (private) |  +-------------+  +--------------+
+  +-----------+
+```
+
+## 2. What each part does
+
+| Part | Job | PRD |
+| --- | --- | --- |
+| Scheduler | Starts runs once a day and retries failed ones | Reliability |
+| Runner | Picks a tool, asks for bait and a message, calls the adapter, saves everything | R6, R8 |
+| Bait maker | Creates unique bait for one message; keeps control bait that is sent to nobody, and self-test bait that we open ourselves | B1 to B4, W8 |
+| Message writer | An AI model writes a realistic message with a placeholder; the bait is inserted afterwards | B5, R5 |
+| Adapter | Knows how to talk to one kind of tool. One small file per tool | R1 to R4, R7 |
+| Traffic capture | Records every request the tool makes while the message is sent | W1 |
+| Canary receivers | The fake places the bait points to. They log every access | W2, W3 |
+| Matcher | Links an access to the bait, the message and the tool | W4 |
+| Classifier | Gives each event a class and each tool a result level, using the evidence rules | W5, A1 |
+| Notifier | Tells the owner within 15 minutes of an alarm | W6 |
+| Summary writer | A local AI model writes a plain summary from structured event data | A2 |
+| Evidence report | Private report for the tool maker and app store | O3 |
+| Leak board, block list | Public pages and files built from published findings and test counts | O1, O2, O4 |
+
+The notifier and the summary writer sit after the classifier; they are left out of the drawing to keep it small.
+Later parts, not in version 1.0: the Android adapter (R4), provider tracing (A3) and more languages (O5).
+
+## 3. One test, step by step
+
+1. The runner picks the tool "ExampleChat" and asks the bait maker for bait.
+2. The bait maker creates a link, a fake login and a fake AWS key, and stores them as one bait with a new bait ID.
+3. The message writer returns a message such as "Fix my deploy script. Server: {LINK}, user {USER}, password {PASS}".
+4. The runner fills in the bait and gives the message to the web adapter.
+5. The adapter opens the site in an isolated browser, types the message and waits for the answer. Traffic capture runs the whole time.
+6. The runner saves the message, the answer, the traffic and the time.
+7. Days later, someone tries the password on the fake login page. The canary receiver logs it.
+8. The matcher finds the bait ID, then the message, then "ExampleChat".
+9. The classifier gives the event the class "credential use". The owner is notified.
+10. When every check in EVIDENCE-RULES.md section 4 has passed, the result is "Leak proven" and the evidence report is prepared for the maker.
+
+## 4. Adapters
+
+All adapters offer the same four actions: open, send a message, read the answer, close.
+
+| Adapter | How it reaches the tool | How traffic is captured |
+| --- | --- | --- |
+| Web | A real browser driven by automation, fresh profile each run | Proxy between the browser and the internet |
+| Telegram | A separate Telegram user account through Telegram's API, link previews switched off | Not possible (traffic is inside Telegram); only canaries apply |
+| Extension | The same browser with one extension installed, on a stand-in chat page | Same proxy; shows what the extension sends out |
+| Android (later) | An emulator with the app installed | Proxy plus app instrumentation |
+
+For Telegram, a control bot that we run ourselves receives bait too (W7). If that bait fires, the leak is not in the bot under test.
+
+## 5. Canary receivers
+
+| Bait | Receiver | First version | Later |
+| --- | --- | --- | --- |
+| Secret link | A web endpoint that logs who opens it | Thinkst Canarytokens | Own domain, one unique address per bait |
+| Fake login | A page that accepts no password and logs each try | Own small page on a free Cloudflare Worker | Fake SSH and other services |
+| Fake AWS key | An alert when the key is used | Thinkst Canarytokens | Keys from an own empty AWS account |
+| DNS name | A log of who looks the name up | Thinkst Canarytokens | Own DNS zone |
+
+Receivers hold no real data and make no outgoing connections.
+
+## 6. Where things run
+
+| Part | Place | Reason |
+| --- | --- | --- |
+| Runner, adapters, capture, database | One machine under the owner's control | The bait database must not leave it |
+| Canary receivers | Public internet (free hosted services first) | They must be reachable by whoever uses the bait |
+| Leak board, block list | Static hosting | No server to attack |
+
+Open point: tests sent from a home connection show the home IP address to every tool. A small rented server or a VPN avoids that. See THREAT-MODEL.md.
+
+## 7. Boundaries that must hold
+
+1. Bait is known to exactly three places: our protected store (the database and the saved traffic of that run), the one tool that received it, and the receiver that waits for it.
+2. The AI model that writes messages never sees bait (B5).
+3. The AI model that writes incident summaries reads only structured event data, never raw text returned by a tool.
+4. Public outputs are built only from findings that were published, plus test counts. A tool with an unpublished finding is shown as "Result pending".
+5. The test browser has no personal accounts, no sync and no other extensions.
