@@ -445,6 +445,7 @@ def old_database(path):
         )
     old.commit()
     old.close()
+    path.chmod(0o600)  # as the code of version 1 made it
 
 
 def shape(conn):
@@ -551,6 +552,7 @@ def test_a_file_that_is_not_our_database_is_refused_and_not_kept_open(tmp_path):
     other.execute("CREATE TABLE tool (anything)")
     other.commit()
     other.close()
+    path.chmod(0o600)
 
     with pytest.raises(sqlite3.OperationalError, match="already exists"):
         db.connect(path)
@@ -743,6 +745,7 @@ def test_a_database_from_version_2_without_such_records_gets_no_safety_stop(tmp_
     add_event(old, add_value(old, add_bait(old, purpose="self_test")), **{"class": "self_test"})
     old.commit()
     old.close()
+    path.chmod(0o600)
 
     updated = db.connect(path)
 

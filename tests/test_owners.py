@@ -321,6 +321,7 @@ def test_a_name_that_was_stored_without_a_check_gets_one_only_if_the_same_name_i
         )
     old.commit()
     old.close()
+    (tmp_path / "old.sqlite").chmod(0o600)  # as the code of version 1 made it
     updated = db.connect(tmp_path / "old.sqlite")
 
     assert label_flows(updated, LIST) == Labelled(known=1, unknown=2)

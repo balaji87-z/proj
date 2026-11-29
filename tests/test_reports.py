@@ -452,6 +452,7 @@ def test_a_name_stored_without_a_record_of_how_it_was_verified_never_counts(conn
         )
     old.commit()
     old.close()
+    (tmp_path / "old.sqlite").chmod(0o600)  # as the code of version 1 made it
     updated = db.connect(tmp_path / "old.sqlite")
 
     report = build_report(updated, now=at(5, days=1))

@@ -701,7 +701,7 @@ def _alert_command(path: Path) -> int:
             expired = self_test_blocker(conn, bait_id=done.bait_id) if isinstance(done, Recorded) and done.counted else None
         finally:
             conn.close()
-    except AlertError as refused:
+    except (AlertError, db.UnsafeDatabase) as refused:
         print(f"Not recorded: {refused}.")
         return 1
     if isinstance(done, ControlAlarm):
@@ -932,7 +932,11 @@ def main(arguments: list[str]) -> int:
         print(f"Ready: {TOOL_LINKS} website links, 1 control link and 1 self-test link. Nothing was stored and nothing was sent.")
         return 0
 
-    conn = db.connect()
+    try:
+        conn = db.connect()
+    except db.UnsafeDatabase as refused:
+        print(f"Not stored: {refused}.")
+        return 1
     try:
         done = store(conn, checked.entries)
         note = self_test_note(conn, done.bait_ids["self_test"])

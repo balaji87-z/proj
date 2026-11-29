@@ -69,7 +69,8 @@ Still open after the review:
 - Done since, see the safety stop below: a control alarm could not be recorded at all, because the alert for the control link was refused; and what stopped the sending after other bait in a run's traffic was one fixed sentence in the error of the run, with no record of which bait it was or where it was found.
 - Done since, see the self-test day below: the self-test alarm was not tied to a day, and the time in an alert was read as UTC whatever zone it named.
 - The alert email is trusted as saved: its sender is not checked.
-- Every command works in the `data` folder of the folder it is started in, and a database file that already exists and that others can read is not refused. Only a new file is made private.
+- Done since, see the database file below: a database file that already existed and that others could read was not refused. Only a new file was made private.
+- Every command works in the `data` folder of the folder it is started in. Started from another folder, it makes a new, empty database there.
 - A run that is interrupted by hand keeps its traffic file, but its requests are not stored with the run.
 - Requests that a page sends on a way around the proxy (WebRTC) are not captured. For the message itself this shows as a test whose link was not found.
 - Nothing was run against a real website, and no real alert email of Canarytokens has been read.
@@ -121,6 +122,28 @@ Still open:
 - A self-test just before midnight leaves little or no time to send. The guide says not to start shortly before either midnight.
 - Some tests in the suite use the real clock and can fail when they run across midnight, UTC or local, for a few seconds a day.
 - The sender of an alert email is still not checked.
+
+The database file, fixed on 2026-11-29. The database holds the bait, so it must be its owner's alone. Tried with files in a test folder, stand-in websites and made-up links only.
+
+Fixed:
+
+- Before, only a new database file was made private. A file that already existed was used as it was, also when every user of the computer could read it or write to it. Now a database is used only if no other user can read or write it, and that is checked each time the file is opened.
+- The check is in the one place where the program opens a database, so every command has it: the database command, storing the links, recording an alert, the plan, sending bait, the check without bait, the three commands for owners, and the report. A command that is refused prints the reason and the `chmod 600` line that puts it right, ends with an error, and does nothing else: no website is opened, and no report or traffic file is written.
+- Refused are: a file that its group or everyone can read or write; a file that belongs to another user; something that is not a file; and a link that leads to any of these, or to nothing. The files SQLite keeps beside the database while it writes are held to the same rule, because they hold the same records.
+- The program never repairs the permissions itself. A file that was open to others may have been read or changed by them, and that is for the owner to judge. The refusal says so.
+- A refused file is not touched: not opened, not brought up to date, not changed.
+- A new database is readable and writable by its owner only, whatever the computer otherwise allows for new files, and so is the working file SQLite writes beside it.
+- Bringing an older database up to date changes it in place and leaves its permissions as they were. An older database that others can reach is refused before any step. The permissions are checked once more after the last step, so a step that ever opened the file up would end in a refusal and not in a database that is used.
+
+Tests cover: eleven sets of permissions that let others in for a current database, and some of them for an empty file and for databases of version 1 and 2; the files beside the database; another owner; a link, a missing target and a folder; a file opened up in the moment it is opened; private files that are opened, written and left unchanged, one of them read-only; new files under four settings for new files; the update from version 1 and 2, with the working files seen during each step; an update that fails; an update made to open the file up; each of the twelve commands refused for a file others can read and for one others can write, with the stand-in websites never opened; the same commands working once the file is private; and that no other part of the program opens a database.
+
+Still open:
+
+- The folder is not checked. A new `data` folder is made private, but in a folder that others can write to they could put another file in the place of the database. Folders made above the `data` folder get the usual permissions.
+- The check sees the permissions, not extended access lists, and it is written for macOS and Linux.
+- The traffic files and the reports are made private when they are written, but one that already exists is not checked in this way. The setup file and a saved alert email are checked.
+- A database that was open to others in the past and was made private again is accepted. Nothing records that it was open.
+- The database is still not encrypted (PRD.md, decision 8).
 
 ## Release 2: version 0.1 (websites)
 

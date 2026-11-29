@@ -340,7 +340,11 @@ def main(arguments: list[str]) -> int:
             '       python -m canarychat.owners withdraw SITE "WHY"'
         )
         return 2
-    conn = db.connect()
+    try:
+        conn = db.connect()
+    except db.UnsafeDatabase as refused:
+        print(f"Nothing was done: {refused}.")
+        return 1
     try:
         if command == "record":
             if owners is None:

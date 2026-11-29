@@ -307,7 +307,11 @@ def _bait_command(send: bool, names: list[str]) -> int:
     if not Path(db.DEFAULT_PATH).exists():
         print("There is no database yet, so no link is stored: uv run python -m canarychat.canarytokens store")
         return 1
-    conn = db.connect()
+    try:
+        conn = db.connect()
+    except db.UnsafeDatabase as refused:
+        print(f"Nothing was sent: {refused}.")
+        return 1
     try:
         blockers, sites = bait_plan(conn, checked.entries, names)
         for blocker in blockers:
@@ -369,7 +373,11 @@ def main(names: list[str]) -> int:
         print(f"Unknown site: {', '.join(unknown)}. Known sites: {', '.join(SITES)}")
         return 2
 
-    conn = db.connect()
+    try:
+        conn = db.connect()
+    except db.UnsafeDatabase as refused:
+        print(f"Nothing was sent: {refused}.")
+        return 1
     try:
         owners = OwnerList.load()
     except OwnerListError:

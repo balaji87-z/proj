@@ -199,7 +199,7 @@ The incidents that support a finding. One incident supports at most one finding.
 
 ## 4. How the database stores and checks this
 
-- One SQLite file, by default `data/canarychat.sqlite`, readable by its owner only. `uv run python -m canarychat.db` creates it.
+- One SQLite file, by default `data/canarychat.sqlite`, readable by its owner only. `uv run python -m canarychat.db` creates it. A file that already exists is used only if no other user can read or write it; no command opens one that is not private, and none makes it private itself.
 - A database made by an older version of the code is brought up to date when it is opened. Each step only adds tables, fields, rules and the records that follow from older ones, and happens completely or not at all; a step that fails leaves the file as it was. Version 2 added owner_check and the link to it. The current version is 3: it added safety_stop, and it writes a safety_stop record for every access to control bait and every run with other bait in its traffic that the older database already held.
 - Times are text such as `2026-12-03T09:15:02.123Z`: always UTC, always milliseconds, so sorting the text sorts by time. Dates are text such as `2026-12-03`.
 - Yes and no fields (bait_seen, control_ok) hold 1 or 0.

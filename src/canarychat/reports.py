@@ -14,6 +14,7 @@ Traffic to another site counts as evidence only for a tool whose own operator is
 
 import os
 import sqlite3
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -561,7 +562,10 @@ def write_report(conn: sqlite3.Connection, folder: Path = REPORT_DIR) -> Path:
 
 
 if __name__ == "__main__":
-    connection = db.connect()
+    try:
+        connection = db.connect()
+    except db.UnsafeDatabase as refused:
+        sys.exit(f"No report was written: {refused}.")
     written = write_report(connection)
     connection.close()
     print(written.read_text())

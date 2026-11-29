@@ -6,6 +6,7 @@ The file holds bait and must never leave the owner's machine.
 import os
 import re
 import sqlite3
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -384,8 +385,43 @@ def utc_now() -> str:
     return utc_text(datetime.now(timezone.utc))
 
 
+class UnsafeDatabase(RuntimeError):
+    """A database file that already exists and is not this user's alone. It was not opened."""
+
+
+# What SQLite keeps beside the database while it writes. Each can hold the same records as the file itself.
+_BESIDE = ("", "-journal", "-wal", "-shm")
+
+
+def _refuse_shared(path: Path) -> None:
+    """Raise UnsafeDatabase unless the file, and what SQLite keeps beside it, is this user's alone."""
+    for ending in _BESIDE:
+        file = path.with_name(path.name + ending)
+        try:
+            status = file.stat()
+        except FileNotFoundError:
+            if ending:
+                continue
+            raise UnsafeDatabase(f"{file} is a link to a file that does not exist, so it is not used") from None
+        except OSError as failure:
+            raise UnsafeDatabase(f"{file} cannot be checked ({type(failure).__name__}), so it is not used") from None
+        if not stat.S_ISREG(status.st_mode):
+            raise UnsafeDatabase(f"{file} is not a file, so it is not used")
+        if status.st_uid != os.geteuid():
+            raise UnsafeDatabase(f"{file} belongs to another user of this computer, so it is not used")
+        mode = stat.S_IMODE(status.st_mode)
+        if mode & 0o077:
+            raise UnsafeDatabase(
+                f"{file} is open to other users of this computer (its permissions are {mode:03o}), so it is not used; "
+                f"if nobody else has changed it, make it private with: chmod 600 {file}"
+            )
+
+
 def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     """Open the database, creating the file and its tables on first use.
+
+    A file that already exists is used only if it is this user's alone: UnsafeDatabase is raised, and nothing
+    is opened or changed, when other users can read or write it. A new file is made readable by its owner only.
 
     A database made by an older version of this code is brought up to date first. Each step only adds
     tables, fields and rules, and happens completely or not at all. If a step fails, the file is left
@@ -393,8 +429,12 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     """
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # The file holds bait, so a new one is readable by its owner only.
-    os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    try:
+        # The file holds bait, so a new one is readable by its owner only.
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    except FileExistsError:
+        pass
+    _refuse_shared(path)
 
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
@@ -419,10 +459,19 @@ def connect(path: str | os.PathLike = DEFAULT_PATH) -> sqlite3.Connection:
     if version != SCHEMA_VERSION:
         conn.close()
         raise RuntimeError(f"{path} has schema version {version}; this code needs version {SCHEMA_VERSION}")
+    try:
+        # Checked again on the way out: no step above, and nothing done to the file meanwhile, may have opened it up.
+        _refuse_shared(path)
+    except UnsafeDatabase:
+        conn.close()
+        raise
     return conn
 
 
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PATH
-    connect(target).close()
+    try:
+        connect(target).close()
+    except UnsafeDatabase as refused:
+        sys.exit(f"Not opened: {refused}.")
     print(f"Database ready at {target} (schema version {SCHEMA_VERSION}, {len(TABLES)} tables)")
