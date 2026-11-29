@@ -566,7 +566,7 @@ def _recover_command() -> int:
         return 0
     try:
         conn = db.connect()
-    except db.UnsafeDatabase as refused:
+    except db.DatabaseRefused as refused:
         print(f"Nothing was done: {refused}.")
         return 1
     try:
@@ -638,7 +638,7 @@ def _bait_command(send: bool, names: list[str]) -> int:
         return 1
     try:
         conn = db.connect()
-    except db.UnsafeDatabase as refused:
+    except db.DatabaseRefused as refused:
         print(f"Nothing was sent: {refused}.")
         return 1
     try:
@@ -724,7 +724,7 @@ def _command(names: list[str]) -> int:
 
     try:
         conn = db.connect()
-    except db.UnsafeDatabase as refused:
+    except db.DatabaseRefused as refused:
         print(f"Nothing was sent: {refused}.")
         return 1
     try:

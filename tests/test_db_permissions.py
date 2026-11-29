@@ -205,13 +205,15 @@ def test_a_private_database_that_its_owner_may_only_read_is_opened_for_reading(t
     assert mode_of(path) == 0o400
 
 
-def test_an_empty_private_file_becomes_the_database_and_stays_private(tmp_path):
+def test_an_empty_private_file_is_not_made_into_a_database_and_stays_empty_and_private(tmp_path):
+    """It may be what is left of a database. Only a file that the program made itself gets the tables."""
     path = tmp_path / "test.sqlite"
     path.touch(mode=0o600)
 
-    db.connect(path).close()
+    with pytest.raises(db.DamagedDatabase, match="an empty file where a database is expected"):
+        db.connect(path)
 
-    assert version_of(path) == db.SCHEMA_VERSION and mode_of(path) == 0o600
+    assert path.read_bytes() == b"" and mode_of(path) == 0o600 and left_beside(path) == []
 
 
 # A new file.

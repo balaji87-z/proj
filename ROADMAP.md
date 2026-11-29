@@ -197,6 +197,38 @@ Still open:
 - The variable is read by each command when it starts. Two terminals in which it differs work on two databases, and nothing records which folder a database belongs to.
 - The report, the owner commands and the check without bait still make an empty database when the project has none. It is now always the one in the project folder.
 
+Database integrity, stage 1: finding a damaged database, done on 2026-11-29. This stage only finds a database that cannot be trusted and refuses to use it. It repairs nothing. Tried with databases in a test folder and dummy records only; no real database was looked at.
+
+Done:
+
+- Before, a database file that already existed was used as it was. A damaged one was noticed only when SQLite failed in the middle of a command, or not at all. Now every existing database is looked at before it is used, in the one place where the program opens a database, so every command has it.
+- The look only reads. The file is opened read-only and SQLite is kept from writing anything beside it. Looked at: SQLite's own integrity check (the structure of the file, every index against its table, values that must be there, the type of each value), and every link between records (SQLite's foreign-key check), so a run that points to a tool that does not exist is found.
+- The schema version is checked: a version later than this code knows, or below zero, is refused, in every command and in one line. Before, the commands ended in an error trace.
+- The tables, fields, indexes and triggers must be the ones this code makes for the version the file carries, by name. A database from which a rule was taken out, such as the one that refuses bait after a safety stop, is refused. An older database is checked against what its own version made before it is brought up to date.
+- A database is made only in a file that the command created in that moment. Before, three things that were already there were silently turned into a new, empty database: an empty file, what was left of a database cut off after a few bytes, and an SQLite file with no tables. The database of another program was given our tables when no name clashed. All four are refused now. No database is made either where the database file is gone and the working file SQLite keeps beside it is still there.
+- A refused file is left exactly as it was found: not repaired, not written over, not removed, not replaced, not brought up to date. The tests compare its content, its permissions, the time of its last change and everything else in its folder, before and after.
+- A database in SQLite's write-ahead-log mode is not opened at all. This code never sets that mode, and even reading such a file makes two files beside it.
+- The refusal names the first finding and how many more there are, says that nothing was changed, and names the command that lists every finding. It never quotes a stored value: links between records are counted, and SQLite's own words are printed on one line with any link left out.
+- A new command only looks: `uv run python -m canarychat.db --check`, with a file name for another file. It makes no database where there is none, and ends with 0 for a sound database and 1 for anything else.
+- A write that was cut off, as when a program is killed in the middle of one, leaves a database that cannot be read until SQLite has undone that write from its journal. The check command only reports this and leaves both files alone. A command that uses the database lets SQLite undo the write, as it always did, now says so in one line, and checks the database afterwards. If the write cannot be undone, the database is refused.
+- A database that another program holds at that moment is not called damaged. The command ends with SQLite's own "locked" error, as before.
+
+Tests cover: a sound database, read and opened with nothing changed; twelve kinds of damage (not a database, the first bytes written over, cut off in three places, emptied, three pages written over or blanked, an index that no longer fits its table, a record without a value it must have, a record that points to nothing), each found, refused twice and left as it was; nineteen kinds of database this code does not know (later and negative versions, no version, another program's database, an empty SQLite file, a table, field, index or rule taken out or added, the tables of one version under the number of another, write-ahead-log mode); sound databases of versions 1, 2 and 3, and the same with a fault, refused before the update; a missing database with a working file left beside it; a program killed in the middle of a write, looked at, opened, and made impossible to undo; a database held by another program; the check command for a sound database, each kind of damage, a later version, each older version, a write that was cut off, a missing database and a database that others can read; and each of thirteen commands refused for a database that is cut off, emptied, has a link to nothing or is of a later version, with nothing made or changed in the data folder and no website opened.
+
+Pending:
+
+- Nothing is repaired, backed up, exported or restored. This stage stops at the refusal. What the owner does with a damaged database is not built: no backup before use, no export of the records that can still be read, no restore.
+- Values outside the lists of DATA-MODEL.md section 2, and times in another format, are not found. The database refuses them when they are written, but SQLite leaves these rules out of its integrity check for a file that is opened read-only, and a value that another tool put in is not looked for.
+- The rules are compared by name only. A trigger that was changed and kept its name is not noticed. The daily hash of the records (DATA-MODEL.md rule 9), which would show a changed record, is still not built.
+- Damage that leaves the structure whole is not found, such as a changed letter inside a stored text. SQLite keeps no checksum of its pages.
+- The whole file is read each time a command starts. That is quick at today's size and will be slow for a large database.
+- Damage that appears while a command is at work still ends that command with SQLite's error and an error trace. So does a step of an update that fails.
+- A database file that is gone altogether, with nothing left beside it, is not noticed: the report, the owner commands and the check without bait make a new, empty one, as before. Nothing records that a database was once there.
+- A first start that is cut off before the tables are written leaves an empty file. It is refused like any other empty file, and the owner has to move it away by hand. Two first starts at the same moment can meet the same refusal.
+- A write that was cut off is undone by SQLite before the database can be checked at all. That is SQLite's own way of keeping a write whole, and no command asks first or keeps a copy. Whether a command should stop there and wait for the owner is not decided.
+- The look and the use are two steps: a file that is damaged in the moment between them is used.
+- The damage in the tests is made by the tests. No database damaged by a real disk or a real crash of the computer was looked at. Tried with SQLite 3.53 on macOS only.
+
 ## Release 2: version 0.1 (websites)
 
 1. Database and records from DATA-MODEL.md.

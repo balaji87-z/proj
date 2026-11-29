@@ -9,7 +9,10 @@ import sqlite3
 import stat
 import sys
 import tomllib
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 
 SCHEMA_VERSION = 4
@@ -496,8 +499,20 @@ def path_from_stored(text: str) -> Path:
     return path if path.is_absolute() else project_dir() / path
 
 
-class UnsafeDatabase(RuntimeError):
+class DatabaseRefused(RuntimeError):
+    """A database file that is there and that this code does not use. Nothing in it was changed."""
+
+
+class UnsafeDatabase(DatabaseRefused):
     """A database file that already exists and is not this user's alone. It was not opened."""
+
+
+class DamagedDatabase(DatabaseRefused):
+    """A database file that is damaged. It was only read: not repaired, not written over, not removed, not replaced."""
+
+
+class UnsupportedDatabase(DatabaseRefused):
+    """A database file this code cannot use: another schema version, or not its tables. It was only read."""
 
 
 # What SQLite keeps beside the database while it writes. Each can hold the same records as the file itself.
@@ -528,6 +543,250 @@ def _refuse_shared(path: Path) -> None:
             )
 
 
+# What a file that holds an SQLite database begins with, and how many bytes SQLite's own header is.
+_MAGIC = b"SQLite format 3\x00"
+_HEADER = 100
+# How many findings SQLite's integrity check is asked for. A damaged file can have thousands.
+_FINDINGS = 20
+# Errors that say nothing about the file: it is in use, or it cannot be reached. They are passed on as they are.
+_NO_VERDICT = (
+    "SQLITE_BUSY",
+    "SQLITE_LOCKED",
+    "SQLITE_CANTOPEN",
+    "SQLITE_PERM",
+    "SQLITE_AUTH",
+    "SQLITE_IOERR",
+    "SQLITE_NOMEM",
+    "SQLITE_FULL",
+    "SQLITE_INTERRUPT",
+    "SQLITE_PROTOCOL",
+    "SQLITE_NOLFS",
+)
+_LINK = re.compile(r"\w+://\S+")
+_ADDED = re.compile(r"CREATE\s+(TABLE|INDEX|TRIGGER)\s+(\w+)|ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)", re.IGNORECASE)
+
+
+def _added_by(step: str) -> frozenset[str]:
+    """The tables, fields, indexes and triggers that one step of _MIGRATIONS adds, named as _shape names them."""
+    names = set()
+    for kind, name, table, field in _ADDED.findall(step):
+        names.add(f"{kind.lower()} {name}" if kind else f"field {table}.{field}")
+    return frozenset(names)
+
+
+# Read once, here: what a database of an older version must not hold yet.
+_ADDED_SINCE = {version: _added_by(step) for version, step in _MIGRATIONS.items()}
+
+
+@dataclass(frozen=True)
+class Health:
+    """What examine() found in a database file. The file was only read.
+
+    version: the schema version the file carries, or None where it could not be read that far.
+    damage: what is wrong with the file as a database, one text per finding. No text holds a stored value.
+    unsupported: why this code cannot use the file although it can be read, or None.
+    unfinished_write: a write to the file was cut off, and SQLite's journal of that write is still beside it.
+        Such a file cannot be checked by reading alone, so nothing else is known about it.
+    """
+
+    path: Path
+    version: int | None = None
+    damage: tuple[str, ...] = ()
+    unsupported: str | None = None
+    unfinished_write: bool = False
+
+    @property
+    def sound(self) -> bool:
+        return not (self.damage or self.unsupported or self.unfinished_write)
+
+
+class _UnfinishedWrite(Exception):
+    pass
+
+
+def _plain(text: object, limit: int = 200) -> str:
+    """Words of SQLite, or a name read from a file, made fit to print: one line, no link, not long."""
+    line = " ".join("".join(sign if sign.isprintable() else " " for sign in str(text)).split())
+    line = _LINK.sub("(link left out)", line)
+    return line if len(line) <= limit else line[:limit] + "..."
+
+
+def _read(conn: sqlite3.Connection, sql: str, damage: list[str], values: tuple = ()) -> list:
+    """The rows of a query. Where SQLite cannot read the file to the end, what stopped it is added to `damage`,
+    and the rows it gave until then are kept: an integrity check that breaks off has already said something.
+    """
+    rows = []
+    try:
+        for row in conn.execute(sql, values):
+            rows.append(row)
+    except sqlite3.Error as failure:
+        name = getattr(failure, "sqlite_errorname", None) or ""
+        if name == "SQLITE_READONLY_ROLLBACK":
+            raise _UnfinishedWrite from None
+        if not name or name.startswith(_NO_VERDICT):
+            raise
+        finding = f"SQLite cannot read it: {_plain(failure)}"
+        if finding not in damage:
+            damage.append(finding)
+    return rows
+
+
+def _shape(conn: sqlite3.Connection, damage: list[str]) -> frozenset[str] | None:
+    """The name of every table, field, index and trigger in a database, or None where they cannot be read."""
+    readable = len(damage)
+    found = set()
+    for kind, name in _read(conn, "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite~_%' ESCAPE '~'", damage):
+        found.add(f"{kind} {name}")
+        if kind == "table":
+            fields = _read(conn, "SELECT name FROM pragma_table_info(?)", damage, (name,))
+            found.update(f"field {name}.{field}" for (field,) in fields)
+    return frozenset(found) if len(damage) == readable else None
+
+
+@cache
+def _current_shape() -> frozenset[str]:
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(SCHEMA)
+        return _shape(conn, [])
+    finally:
+        conn.close()
+
+
+def _expected_shape(version: int) -> frozenset[str]:
+    """What a database of this schema version holds: the current tables and rules without what later steps add."""
+    later = set()
+    for step in range(version, SCHEMA_VERSION):
+        later |= _ADDED_SINCE[step]
+    tables = tuple(name.replace("table ", "field ", 1) + "." for name in later if name.startswith("table "))
+    return frozenset(name for name in _current_shape() if name not in later and not name.startswith(tables))
+
+
+def _unsupported(conn: sqlite3.Connection, version: int, damage: list[str]) -> str | None:
+    """Why this code cannot use a database that carries this schema version, or None."""
+    if not 0 <= version <= SCHEMA_VERSION:
+        return (
+            f"it has schema version {version}, and this code knows versions 1 to {SCHEMA_VERSION}: "
+            "a newer version of this code made it, or another program"
+        )
+    found = None if damage else _shape(conn, damage)
+    if found is None:
+        return None
+    if version == 0:
+        tables = sum(name.startswith("table ") for name in found)
+        holds = f"holds {tables} table(s) of its own" if tables else "holds no tables"
+        return f"it carries no schema version and {holds}: it is not a database that this code made"
+    expected = _expected_shape(version)
+    differences = [f"no {name}" for name in sorted(expected - found)]
+    differences += [f"a {name} that this code does not make" for name in sorted(found - expected)]
+    if not differences:
+        return None
+    more = f" (and {len(differences) - 3} more difference(s))" if len(differences) > 3 else ""
+    return (
+        f"it has schema version {version}, and its tables and rules are not the ones this code makes "
+        f"for that version: {_plain('; '.join(differences[:3]), 400)}{more}"
+    )
+
+
+def examine(path: str | os.PathLike | None = None, timeout: float = 5.0) -> Health:
+    """Say whether a database file is sound, by reading it only. Without a path it is the database of the project.
+
+    The file is opened read-only. It is never created, written, repaired or brought up to date here, and
+    SQLite is kept from writing anything beside it. Looked at: SQLite's own integrity check (the structure
+    of the file, every index against its table, NOT NULL and field types), every link between records
+    (foreign keys), the schema version, and whether the tables, fields, indexes and triggers are the ones
+    this code makes for that version.
+
+    Raises FileNotFoundError where there is no file, UnsafeDatabase where the file is not this user's alone,
+    and passes on SQLite's own error where the file is in use or cannot be reached: none of these says
+    anything about damage.
+    """
+    path = default_path() if path is None else Path(path)
+    if not os.path.lexists(path):
+        raise FileNotFoundError(f"{path} does not exist")
+    _refuse_shared(path)
+    with open(path, "rb") as file:
+        start = file.read(_HEADER)
+    if not start:
+        empty = (
+            "it is an empty file where a database is expected; whether it ever held records cannot be told from it "
+            "(a first start that was cut off leaves such a file too)"
+        )
+        return Health(path, damage=(empty,))
+    if len(start) < _HEADER or not start.startswith(_MAGIC):
+        return Health(path, damage=("it does not begin the way an SQLite database does",))
+    if 2 in start[18:20]:
+        # A reader of such a file makes two files beside it, so it is not opened at all.
+        return Health(
+            path,
+            unsupported="it is in SQLite's write-ahead-log mode, which this code never sets, "
+            "and it cannot be read in that mode without writing beside it",
+        )
+
+    damage: list[str] = []
+    version = unsupported = None
+    conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout)
+    try:
+        rows = _read(conn, "PRAGMA user_version", damage)
+        version = rows[0][0] if rows else None
+        for (text,) in _read(conn, f"PRAGMA integrity_check({_FINDINGS})", damage):
+            for line in str(text).splitlines():
+                line = _plain(line)
+                if line and line != "ok" and not line.startswith("***") and line not in damage:
+                    damage.append(line)
+        broken = Counter((row[0], row[2]) for row in _read(conn, "PRAGMA foreign_key_check", damage))
+        for (table, parent), count in sorted(broken.items()):
+            # Counted, never quoted: a record can hold bait.
+            damage.append(f"{count} record(s) of {_plain(table, 60)} point to a record of {_plain(parent, 60)} that does not exist")
+        if version is not None:
+            unsupported = _unsupported(conn, version, damage)
+    except _UnfinishedWrite:
+        return Health(path, unfinished_write=True)
+    finally:
+        conn.close()
+    return Health(path, version, tuple(damage), unsupported)
+
+
+def _journal(path: Path) -> Path:
+    return path.with_name(path.name + "-journal")
+
+
+def _refuse_unusable(path: Path) -> None:
+    """Raise DamagedDatabase or UnsupportedDatabase unless the file that is there is a sound database of this code."""
+    health = examine(path)
+    if health.unfinished_write:
+        # Until SQLite has undone the write that was cut off, the file cannot be read at all, by this code or
+        # any other. SQLite undoes it from its own journal when the file is opened for writing: the file then
+        # holds what it held before that write. This is how SQLite keeps a write whole. It is not a repair.
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        except sqlite3.Error:
+            pass  # the look below says how the file is now
+        finally:
+            conn.close()
+        health = examine(path)
+        if health.unfinished_write:
+            raise DamagedDatabase(
+                f"{path} was left in the middle of a write that was cut off, and SQLite could not undo that write "
+                f"here, so it is not used; it and {_journal(path)} are as they were found"
+            )
+        print(
+            f"Note: the last write to {path} was cut off before it was complete. SQLite has undone it from its "
+            "journal, so the database holds what it held before that write.",
+            file=sys.stderr,
+        )
+    if health.damage:
+        more = f" (and {len(health.damage) - 1} more finding(s))" if len(health.damage) > 1 else ""
+        raise DamagedDatabase(
+            f"{path} is damaged, so it is not used: {health.damage[0]}{more}; it was only read and is as it was "
+            "found: nothing was repaired, replaced or removed, and no new database was made in its place; "
+            f"to see every finding: uv run python -m canarychat.db --check {path}"
+        )
+    if health.unsupported:
+        raise UnsupportedDatabase(f"{path} is not used: {health.unsupported}; it was only read and is as it was found")
+
+
 def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     """Open the database, creating the file and its tables on first use.
 
@@ -537,25 +796,44 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     A file that already exists is used only if it is this user's alone: UnsafeDatabase is raised, and nothing
     is opened or changed, when other users can read or write it. A new file is made readable by its owner only.
 
+    A file that already exists is also looked at first, read-only (examine). DamagedDatabase is raised when it
+    is damaged, UnsupportedDatabase when it has a schema version this code does not know or is not a database
+    of this code. Such a file is left exactly as it was found: it is not repaired, written over, removed or
+    replaced. A database is made only in a file that this call created itself, so nothing that is already there,
+    not even an empty file, becomes a new database, and none is made where the file is gone and what SQLite
+    keeps beside it is still there. All three errors are a DatabaseRefused.
+
     A database made by an older version of this code is brought up to date first. Each step only adds
     tables, fields and rules, and happens completely or not at all. If a step fails, the file is left
     as it was and is not kept open.
     """
     path = default_path() if path is None else Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not os.path.lexists(path):
+        for ending in _BESIDE[1:]:
+            beside = path.with_name(path.name + ending)
+            if os.path.lexists(beside):
+                raise DamagedDatabase(
+                    f"{path} is missing, and {beside} is there, which SQLite keeps beside a database only while it "
+                    "works on it: the database was moved or removed; no new database is made in its place, "
+                    "and nothing was changed"
+                )
     try:
         # The file holds bait, so a new one is readable by its owner only.
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        new = True
     except FileExistsError:
-        pass
+        new = False
     _refuse_shared(path)
+    if not new:
+        _refuse_unusable(path)
 
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     try:
-        if version == 0:
+        if new and version == 0:
             conn.executescript(f"BEGIN;\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
             version = SCHEMA_VERSION
         while version in _MIGRATIONS:
@@ -572,7 +850,7 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
         ) from failure
     if version != SCHEMA_VERSION:
         conn.close()
-        raise RuntimeError(f"{path} has schema version {version}; this code needs version {SCHEMA_VERSION}")
+        raise UnsupportedDatabase(f"{path} has schema version {version}; this code needs version {SCHEMA_VERSION}")
     try:
         # Checked again on the way out: no step above, and nothing done to the file meanwhile, may have opened it up.
         _refuse_shared(path)
@@ -582,10 +860,65 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     return conn
 
 
-if __name__ == "__main__":
+def _check_command(path: Path) -> int:
+    """Print what examine() finds. Gives 0 for a sound database and 1 for anything else. Only reads."""
     try:
-        target = Path(sys.argv[1]) if len(sys.argv) > 1 else default_path()
+        health = examine(path)
+    except FileNotFoundError:
+        print(f"There is no database at {path}. None was made.")
+        return 1
+    if health.sound:
+        update = ""
+        if health.version != SCHEMA_VERSION:
+            update = f" The first command that uses it brings it to version {SCHEMA_VERSION}."
+        print(
+            f"Sound: {path} (schema version {health.version}). SQLite's integrity check found no damage, every "
+            f"link between records leads to a record, and the tables and rules are the ones of this code.{update}"
+        )
+        print("The file was only read.")
+        return 0
+    if health.unfinished_write:
+        print(f"UNFINISHED WRITE: {path}")
+        print(
+            "The last write to it was cut off before it was complete, so it cannot be checked by reading alone. "
+            f"{_journal(path)} holds what SQLite needs to undo that write. SQLite undoes it the next time a "
+            "command opens the database, and the database is checked then."
+        )
+    if health.damage:
+        print(f"DAMAGED: {path}" + (f" (schema version {health.version})" if health.version is not None else ""))
+        for finding in health.damage:
+            print(f"- {finding}")
+        if len(health.damage) >= _FINDINGS:
+            print("- there may be more: the check stops after this many findings")
+    if health.unsupported:
+        print(f"NOT A DATABASE THIS CODE CAN USE: {path}")
+        print(f"- {health.unsupported}")
+    print(
+        "The file was only read and is as it was found: nothing was repaired, replaced or removed, and no new "
+        "database was made. No command uses it as it is. Keep it, and try nothing on it except on a copy."
+    )
+    return 1
+
+
+def main(arguments: list[str]) -> int:
+    check = arguments[:1] == ["--check"]
+    names = arguments[1:] if check else arguments
+    if len(names) > 1 or any(name.startswith("--") for name in names):
+        print(
+            "Usage: python -m canarychat.db [FILE]           (make the database, or bring an older one up to date)\n"
+            "       python -m canarychat.db --check [FILE]   (say whether it is sound; reads only, makes nothing)"
+        )
+        return 2
+    try:
+        target = Path(names[0]) if names else default_path()
+        if check:
+            return _check_command(target)
         connect(target).close()
-    except (UnsafeDatabase, ProjectNotFound) as refused:
-        sys.exit(f"Not opened: {refused}.")
+    except (DatabaseRefused, ProjectNotFound) as refused:
+        sys.exit(f"{'Not checked' if check else 'Not opened'}: {refused}.")
     print(f"Database ready at {target} (schema version {SCHEMA_VERSION}, {len(TABLES)} tables)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

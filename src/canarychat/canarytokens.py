@@ -706,7 +706,7 @@ def _alert_command(path: Path) -> int:
             expired = self_test_blocker(conn, bait_id=done.bait_id) if isinstance(done, Recorded) and done.counted else None
         finally:
             conn.close()
-    except (AlertError, db.UnsafeDatabase) as refused:
+    except (AlertError, db.DatabaseRefused) as refused:
         print(f"Not recorded: {refused}.")
         return 1
     if isinstance(done, ControlAlarm):
@@ -947,7 +947,7 @@ def _command(arguments: list[str]) -> int:
 
     try:
         conn = db.connect()
-    except db.UnsafeDatabase as refused:
+    except db.DatabaseRefused as refused:
         print(f"Not stored: {refused}.")
         return 1
     try:

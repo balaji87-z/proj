@@ -354,7 +354,7 @@ def _command(arguments: list[str]) -> int:
         return 2
     try:
         conn = db.connect()
-    except db.UnsafeDatabase as refused:
+    except db.DatabaseRefused as refused:
         print(f"Nothing was done: {refused}.")
         return 1
     try:

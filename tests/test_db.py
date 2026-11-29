@@ -558,9 +558,12 @@ def test_a_file_that_is_not_our_database_is_refused_and_not_kept_open(tmp_path):
     other.close()
     path.chmod(0o600)
 
-    with pytest.raises(sqlite3.OperationalError, match="already exists"):
+    before = path.read_bytes()
+
+    with pytest.raises(db.UnsupportedDatabase, match="not a database that this code made"):
         db.connect(path)
 
+    assert path.read_bytes() == before
     other = sqlite3.connect(path, timeout=0)
     other.execute("INSERT INTO tool VALUES (1)")
     other.commit()

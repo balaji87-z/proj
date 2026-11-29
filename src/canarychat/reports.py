@@ -639,7 +639,7 @@ def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
 if __name__ == "__main__":
     try:
         connection = db.connect()
-    except (db.UnsafeDatabase, db.ProjectNotFound) as refused:
+    except (db.DatabaseRefused, db.ProjectNotFound) as refused:
         sys.exit(f"No report was written: {refused}.")
     written = write_report(connection)
     connection.close()

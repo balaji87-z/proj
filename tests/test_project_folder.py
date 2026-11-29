@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 from test_bait_sending import FakeSite, NoCapture, fake_sites  # noqa: F401  (fake_sites is a fixture)
@@ -140,7 +141,8 @@ def test_every_command_started_in_another_folder_works_on_the_database_of_the_pr
     opened, real_connect = [], sqlite3.connect
 
     def connect(path, *more, **options):
-        opened.append(Path(path))
+        # The look at the file before it is used names it as an address: file:///the/full/path?mode=ro
+        opened.append(Path(unquote(urlsplit(path).path)) if options.get("uri") else Path(path))
         return real_connect(path, *more, **options)
 
     monkeypatch.setattr(sqlite3, "connect", connect)
