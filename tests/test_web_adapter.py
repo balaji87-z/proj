@@ -3,6 +3,7 @@
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -274,6 +275,105 @@ def test_a_message_is_not_typed_once_the_browser_has_left_the_website(site):
         assert adapter.page.locator("#box").input_value() == ""
     finally:
         adapter.close()
+
+
+def other_site(site):
+    """The same server under its other name, which is another site with a box of the same name."""
+    return site.replace("127.0.0.1", "localhost") + "/chat"
+
+
+def test_a_page_that_leaves_right_after_the_site_was_checked_gets_no_message(site):
+    """The page was on the website when it was looked at, and moved on before the first letter."""
+    adapter = adapter_for(site, "chat")
+    try:
+        adapter.open()
+        adapter.check()
+        on_site = adapter._stay_on_site
+        looked = []
+
+        def then_the_page_moves(address=None):
+            on_site(address)
+            if not looked:
+                looked.append(True)
+                adapter.page.goto(other_site(site))
+
+        adapter._stay_on_site = then_the_page_moves
+        with pytest.raises(OffSite):
+            adapter.send("a message for the first website only")
+
+        assert adapter.page.url == other_site(site)
+        assert adapter.page.locator("#box").input_value() == ""
+    finally:
+        adapter.close()
+
+
+def test_the_box_belongs_to_the_page_it_was_found_on_and_cannot_type_into_the_next_page(site):
+    """The page moves on at the last moment: after its box was found and shown to be on the website."""
+    adapter = adapter_for(site, "chat")
+    try:
+        adapter.open()
+        adapter.check()
+        find_box = adapter._box
+
+        def box_then_the_page_moves():
+            box = find_box()
+            adapter.page.goto(other_site(site))
+            return box
+
+        adapter._box = box_then_the_page_moves
+        with pytest.raises((OffSite, PlaywrightError)):
+            adapter.send("a message for the first website only")
+
+        assert adapter.page.url == other_site(site)
+        assert adapter.page.locator("#box").input_value() == ""
+    finally:
+        adapter.close()
+
+
+def test_a_box_that_the_page_draws_again_is_still_typed_into(site):
+    """Pages redraw their parts. A box that was replaced on the same website gets the message at the second try."""
+    adapter = adapter_for(site, "chat")
+    try:
+        adapter.open()
+        adapter.check()
+        find_box = adapter._box
+        redrawn = []
+
+        def box_then_the_page_redraws_it():
+            box = find_box()
+            if not redrawn:
+                redrawn.append(True)
+                adapter.page.evaluate("document.getElementById('box').replaceWith(document.getElementById('box').cloneNode())")
+            return box
+
+        adapter._box = box_then_the_page_redraws_it
+        adapter.send("typed at the second try")
+
+        # The new box has no script behind it, so the Enter key that sends the message stays in it as a line break.
+        assert adapter.page.locator("#box").input_value().strip() == "typed at the second try"
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("address, stays", [
+    ("https://chat.example.com/chat", True),
+    ("https://www.example.com/c/1", True),
+    ("http://chat.example.com/chat", False),  # no longer encrypted: anyone on the way could read the message
+    ("https://example.org/chat", False),
+    ("about:blank", False),
+])
+def test_a_page_counts_as_the_website_only_on_its_site_and_still_encrypted(address, stays):
+    class Secure(WebAdapter):
+        url = "https://chat.example.com/chat"
+
+    adapter = Secure()
+    adapter.page = SimpleNamespace(url=address)
+
+    if stays:
+        adapter._stay_on_site()
+    else:
+        with pytest.raises(OffSite):
+            adapter._stay_on_site()
 
 
 def test_bait_is_not_spent_on_a_website_that_sends_the_browser_elsewhere(site, tmp_path):

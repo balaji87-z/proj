@@ -5,6 +5,7 @@ A site file in `sites/` sets the fields below. It overrides a method only when t
 
 import time
 from contextlib import contextmanager, suppress
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -80,21 +81,44 @@ class WebAdapter(Adapter):
             # A page can move on while the box is awaited, so the site is looked at again.
             self._stay_on_site()
 
-    def _stay_on_site(self) -> None:
+    def _stay_on_site(self, address: str | None = None) -> None:
         # A site can send the browser elsewhere: a login service, a parked name, a new owner.
         # A message typed there would give this website's bait to another site.
-        if site_of(self.page.url) != site_of(self.url):
+        address = self.page.url if address is None else address
+        if site_of(address) != site_of(self.url):
             raise OffSite()
+        # A page that was https and no longer is would send the message where anyone on the way can read it.
+        if urlsplit(self.url).scheme == "https" and urlsplit(address).scheme != "https":
+            raise OffSite()
+
+    def _box(self):
+        """The box for the message, as an element of a document that is on the tested website.
+
+        The element belongs to that one document. If the page moves on after this, typing into it fails;
+        it cannot reach a box of the same name on the new page.
+        """
+        box = self.page.locator(self.input).first.element_handle()
+        self._stay_on_site(box.evaluate("box => box.ownerDocument.location.href"))
+        return box
 
     def send(self, message: str) -> None:
         with self._blocked_or_broken():
-            self._stay_on_site()
-            box = self.page.locator(self.input).first
-            box.fill(message)
+            for last_try in (False, False, True):
+                self._stay_on_site()
+                try:
+                    self._box().fill(message)
+                    break
+                except PlaywrightTimeout:
+                    raise
+                except PlaywrightError:
+                    # The page redrew the box or moved on. On the tested website the new box is tried;
+                    # anywhere else the check above ends the sending.
+                    if last_try:
+                        raise
             if self.send_button:
                 self.page.locator(self.send_button).first.click()
             else:
-                box.press("Enter")
+                self.page.locator(self.input).first.press("Enter")
 
     def read(self) -> str:
         answers = self.page.locator(self.answer)

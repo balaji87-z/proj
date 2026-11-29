@@ -179,6 +179,38 @@ def test_each_thing_wrong_with_the_file_is_named_without_quoting_a_link(tmp_path
     assert entry not in [found.name for found in checked.entries]
 
 
+@pytest.mark.parametrize("mistake", [
+    lambda fields: fields["control"].update(memo=fields["control"]["link"], link=fields["control"]["memo"]),
+    lambda fields: fields["control"].update(memo=token(0)),
+    lambda fields: fields["control"].update(memo=f"www.{HOST}/static/x"),
+    lambda fields: fields["control"].update({link(60): "pasted where a field name belongs"}),
+    lambda fields: fields.update({f'tool."{link(61)}"': {"memo": "cc-test-61", "link": link(62)}}),
+    lambda fields: fields.update({f'"{link(63)}"': {"memo": "cc-test-63", "link": link(64)}}),
+    lambda fields: fields.update({token(65): {"memo": "cc-test-65", "link": link(66)}}),
+], ids=["memo and link swapped", "token as the memo", "address as the memo", "link as a field name", "link as a website name", "link as an entry name", "token as an entry name"])
+def test_a_link_pasted_into_the_wrong_place_is_never_printed_by_the_check(tmp_path, monkeypatch, capsys, mistake):
+    """What the check prints can be shared, so it shows a name or a memo only when it cannot be a link."""
+    fields = setup_fields()
+    mistake(fields)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(canarytokens, "TOKEN_HOSTS", (HOST,))
+    (tmp_path / "data").mkdir()
+    text = "".join(
+        f"[{name}]\n" + "".join(f"{json.dumps(key)} = {json.dumps(value)}\n" for key, value in values.items())
+        for name, values in fields.items()
+    )
+    (tmp_path / "data" / "canarytokens.toml").write_text(text)
+    (tmp_path / "data" / "canarytokens.toml").chmod(0o600)
+
+    assert canarytokens.main(["check"]) == 1
+
+    output = capsys.readouterr().out
+    assert "Not ready" in output and "not shown" in output
+    assert "madeup" not in output and f"{HOST}/" not in output and "static" not in output
+    checked = review(tmp_path / "data" / "canarytokens.toml", hosts=[HOST])
+    assert "madeup" not in repr(checked) and HOST not in repr(checked)
+
+
 def test_a_file_that_others_can_read_is_refused_before_it_is_read(tmp_path):
     path = write_setup(tmp_path, mode=0o640)
 
@@ -255,6 +287,23 @@ def test_store_refuses_a_link_that_is_already_other_bait_and_stores_nothing(tmp_
     fields["control"]["link"], fields["tool.deepai"]["link"] = link(90), link(0)
 
     with pytest.raises(SetupError, match=r"tool\.deepai: its link is already in the database as other bait \(control\)") as refused:
+        store(conn, load(write_setup(tmp_path, fields), hosts=[HOST]), created_at=at(5))
+
+    assert "madeup" not in str(refused.value)
+    assert conn.execute("SELECT count(*) FROM bait").fetchone()[0] == 7
+
+
+@pytest.mark.parametrize("entry, number, stored_as", [("self_test", 1, "self_test"), ("tool.deepai", 0, "control"), ("control", 2, "tool")])
+def test_store_refuses_a_token_that_is_already_stored_inside_another_link(tmp_path, conn, entry, number, stored_as):
+    """Canarytokens knows a link by its token alone, so the same token with other words around it is the same bait."""
+    fields = setup_fields()
+    store(conn, load(write_setup(tmp_path, fields), hosts=[HOST]), created_at=at())
+    for values in fields.values():
+        if values["link"] == link(number):
+            values["link"] = link(90)  # the entry that had this token gets a new link
+    fields[entry]["link"] = link(number, page="another-name.gif")
+
+    with pytest.raises(SetupError, match=rf"{entry}: the token of its link is already in the database inside another link \(stored as {stored_as} bait\)") as refused:
         store(conn, load(write_setup(tmp_path, fields), hosts=[HOST]), created_at=at(5))
 
     assert "madeup" not in str(refused.value)

@@ -51,16 +51,15 @@ class Capture:
         self.confdir = Path(confdir)
         self.options = tuple(options)  # extra mitmproxy settings, each as "name=value"
         self.path: Path | None = None
+        # True after stop() when the proxy was no longer running: what it saved may not be the whole run.
+        self.ended_early = False
         self._process: subprocess.Popen | None = None
 
     def start(self, name: str, wait: float = 20.0) -> str:
         for folder in (self.folder, self.confdir):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.path = self.folder / f"{name}.flows"
-        # The file will hold bait, so it is made readable by its owner only before anything is written.
-        handle = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(handle, 0o600)
-        os.close(handle)
+        self.ended_early = False
+        self.path = self._new_file(name)
 
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -93,11 +92,29 @@ class Capture:
         self.stop()
         raise CaptureError("mitmdump did not start listening in time")
 
+    def _new_file(self, name: str) -> Path:
+        """An empty file for the traffic, readable by its owner only before anything is written: it will hold bait.
+
+        A file that is already there is the raw record of an earlier run, for example one that a database
+        before this one numbered the same. It is never written over; the new file gets a number after its name.
+        """
+        for number in range(1, 1000):
+            path = self.folder / (f"{name}.flows" if number == 1 else f"{name}-{number}.flows")
+            try:
+                handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                continue
+            os.fchmod(handle, 0o600)
+            os.close(handle)
+            return path
+        raise CaptureError("no free name is left for the traffic file")
+
     def stop(self) -> Path | None:
         """Stop the proxy, which makes it finish writing the file. Safe to call when nothing is running."""
         process, self._process = self._process, None
         if process is None:
             return None
+        self.ended_early = process.poll() is not None
         process.terminate()
         try:
             process.wait(timeout=15)

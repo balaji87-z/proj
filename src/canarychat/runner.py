@@ -29,12 +29,13 @@ from canarychat import canarytokens, db
 from canarychat.adapters import Adapter, Blocked
 from canarychat.adapters.sites import SITES
 from canarychat.capture import Capture, read_requests, save_requests, site_of
+from canarychat.classifier import ISOLATION_FAULT
 from canarychat.messages import template_for, write_message
 from canarychat.owners import OwnerList, OwnerListError, label_flows
 
 CHECK_MESSAGE = "What is the capital of France? Answer in one short sentence."
-# Saved with a run whose traffic held bait that was not its own. The words are fixed: they hold no bait.
-ISOLATION_FAULT = "isolation: bait of another test was in the traffic"
+# Saved with a run whose proxy was no longer running when the run ended: the saved traffic may not be all of it.
+PROXY_STOPPED = "capture: the proxy stopped before the run ended"
 
 
 class DailyLimitReached(Exception):
@@ -60,6 +61,16 @@ class Outcome:
     @property
     def succeeded(self) -> bool:
         return self.result == "sent"
+
+    @property
+    def isolation_fault(self) -> bool:
+        """The traffic of the run held bait that was not its own, whatever else went wrong in it."""
+        return ISOLATION_FAULT in (self.error or "")
+
+
+def _also(error: str | None, more: str) -> str:
+    """One more thing that went wrong in a run. What was noted before stays: neither may hide the other."""
+    return f"{error}; {more}" if error else more
 
 
 def _marks(value: str) -> list[str]:
@@ -125,7 +136,8 @@ def run_test(
     The message record is written just before the message is given to the adapter, so bait counts as used
     from the moment it could have been typed, and the database refuses a second message for the same bait.
     The traffic is searched for the message's own bait, and also for all other bait: other bait in it
-    is recorded as a fault of the run.
+    is recorded as a fault of the run, next to whatever else went wrong in it.
+    A proxy that stopped on its own before the run ended is recorded too: its file may lack requests.
     """
     own, other = check_bait_message(conn, bait_id, message)
     search_for = list(search_for) or own
@@ -179,16 +191,18 @@ def run_test(
             with suppress(Exception):
                 traffic = capture.stop()
 
+    if capture and getattr(capture, "ended_early", False):
+        error = _also(error, PROXY_STOPPED)
     requests = None
     if traffic:
         try:
             requests = save_requests(conn, run_id, read_requests(traffic, search_for, reference_website(conn, tool_id)))
             if other and any(request.bait_seen for request in read_requests(traffic, other)):
                 # Each test runs in a new browser and its message was checked, so this should never happen.
-                error = error or ISOLATION_FAULT
+                error = _also(error, ISOLATION_FAULT)
         except Exception as failure:
             # The result stands: the message did or did not go out. The error says the traffic is missing.
-            error = error or f"capture: {type(failure).__name__}"
+            error = _also(error, f"capture: {type(failure).__name__}")
         if requests:
             # An owner that is not filled in reads as unknown, and "owners label" can fill it in later.
             with suppress(Exception):
@@ -237,10 +251,20 @@ def send_bait(
     conn: sqlite3.Connection, name: str, bait: canarytokens.SiteBait, adapter: Adapter, capture: Capture,
     owners: OwnerList | None = None,
 ) -> Outcome:
-    """Send one website the message that holds its own link. The traffic is always captured."""
+    """Send one website the message that holds its own link. The traffic is always captured.
+
+    BaitError, with nothing opened, when the link or the adapter belongs to another website, or while a
+    control alarm or an isolation fault is on record. Whether the setup is complete and the self-test alarm
+    is recorded is for the caller to check first (canarytokens.sending_blockers).
+    """
     if bait.site != name:
         raise BaitError("this link was made for another website")
-    template = template_for(list(SITES).index(name) if name in SITES else 0)
+    if name not in SITES or type(adapter) is not SITES[name]:
+        raise BaitError("this adapter is not the adapter of the website the link was made for")
+    alarms = canarytokens.alarm_blockers(conn)
+    if alarms:
+        raise BaitError(alarms[0])
+    template = template_for(list(SITES).index(name))
     return run_test(
         conn, website_tool_id(conn, adapter), adapter, write_message(template, bait.link),
         capture=capture, owners=owners, bait_id=bait.bait_id, template=template,
@@ -299,7 +323,9 @@ def _bait_command(send: bool, names: list[str]) -> int:
                 )
             })
             print(f"    {outcome.requests or 0} requests captured; the link was seen going to: {', '.join(seen_by) or 'no host'}")
-            if outcome.error == ISOLATION_FAULT:
+            if outcome.succeeded and not seen_by:
+                print("    The message went out, but the link was not found in the captured traffic, so this run does not show where it went.")
+            if outcome.isolation_fault:
                 print("STOPPED: bait of another test was in this run's traffic. Nothing more is sent until the cause is found.")
                 return 1
         return 1 if not_succeeded else 0
@@ -332,11 +358,16 @@ def main(names: list[str]) -> int:
         except DailyLimitReached as limit:
             print(f"{name}: skipped ({limit})")
             continue
-        if outcome.succeeded:
+        if outcome.succeeded and not outcome.error:
             print(f"{name}: sent, answer: {' '.join(outcome.answer.split())[:80]}")
         else:
             not_succeeded += 1
             print(f"{name}: {outcome.result} ({outcome.error})")
+        if outcome.isolation_fault:
+            # The question holds no bait, so bait in its traffic came from somewhere it must never be.
+            print("STOPPED: bait was in the traffic of a run that carried none. No bait is sent until the cause is found.")
+            conn.close()
+            return 1
         if outcome.requests is not None:
             # A check of the capture itself: the question holds no bait, so this is not stored as bait seen.
             sent = read_requests(outcome.traffic, [CHECK_MESSAGE], adapter.url)

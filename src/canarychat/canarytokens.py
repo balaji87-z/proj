@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 from canarychat import db
 from canarychat.adapters.sites import SITES
 from canarychat.bait import BaitValue, store_bait
-from canarychat.classifier import SELF_TEST_WAIT, control_status
+from canarychat.classifier import SELF_TEST_WAIT, control_status, isolation_faults
 from canarychat.receivers import Alert, record_event, self_test_status
 
 SETUP_PATH = Path("data") / "canarytokens.toml"
@@ -53,6 +53,11 @@ TOOL_LINKS = 5
 _TOKEN = re.compile(r"[a-z0-9]{25}")
 _FIELDS = {"memo", "link", "manage"}
 _FILE = "the file"
+# What the check may print of the file: a short name, or a short reminder. A link pasted into the wrong
+# place is longer than a name, and it has a token or the marks of a web address in it.
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,24}")
+_MEMO_LENGTH = 60
+_LINK_SIGNS = re.compile(r"[a-z0-9]{25}|://|canarytokens|www\.", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -124,15 +129,18 @@ def review(path: Path = SETUP_PATH, hosts: Iterable[str] | None = None) -> Revie
 
     hosts = tuple(hosts or TOKEN_HOSTS)
     problems: dict[str, list[str]] = {}
-    unknown = sorted(set(tables) - {"control", "self_test", "tool"})
+    unknown = set(tables) - {"control", "self_test", "tool"}
     if unknown:
-        problems.setdefault(_FILE, []).append(f"unknown entry: {', '.join(unknown)}")
+        problems.setdefault(_FILE, []).append(f"unknown entry: {_shown(unknown)}")
     tools = tables.get("tool", {})
     if not isinstance(tools, dict):
         problems.setdefault(_FILE, []).append("tool must hold one table per website, such as [tool.deepai]")
         tools = {}
     found = {"control": tables.get("control"), "self_test": tables.get("self_test")}
-    found |= {f"tool.{site}": table for site, table in tools.items()}
+    found |= {f"tool.{site}": table for site, table in tools.items() if _NAME.fullmatch(site)}
+    if len(found) != len(tools) + 2:
+        odd = [site for site in tools if not _NAME.fullmatch(site)]
+        problems.setdefault(_FILE, []).append(f"under tool, where the name of a website belongs, there is {_shown(odd)}")
     if len(tools) != TOOL_LINKS:
         problems.setdefault(_FILE, []).append(f"{TOOL_LINKS} website links are needed, and the file has {len(tools)}")
 
@@ -147,10 +155,16 @@ def review(path: Path = SETUP_PATH, hosts: Iterable[str] | None = None) -> Revie
             problems[name] = wrong
             continue
         if set(table) - _FIELDS:
-            wrong.append(f"unknown field: {', '.join(sorted(set(table) - _FIELDS))}")
+            wrong.append(f"unknown field: {_shown(set(table) - _FIELDS)}")
         memo, link, manage = (table.get(key, "") for key in ("memo", "link", "manage"))
         if not isinstance(memo, str) or not memo.strip():
             wrong.append("it has no memo")
+        elif len(memo) > _MEMO_LENGTH or _LINK_SIGNS.search(memo) or not memo.isprintable():
+            # The memo is printed by this check and quoted by every alert, so a link must never be in its place.
+            wrong.append(
+                "its memo is not shown: it looks like a link or a token, or it is longer than "
+                f"{_MEMO_LENGTH} letters. A memo is the short reminder, such as cc-r1-control"
+            )
         else:
             memos[name] = " ".join(memo.split())
         token, link_problem = _token_of(link, hosts)
@@ -185,6 +199,14 @@ def load(path: Path = SETUP_PATH, hosts: Iterable[str] | None = None) -> tuple[E
 
 def _unusable(why: str) -> Review:
     return Review((), {_FILE: (why,)})
+
+
+def _shown(names: Iterable[str]) -> str:
+    """Names from the file as they may be printed: one that does not look like a name is only counted."""
+    names = sorted(names)
+    plain = [name for name in names if _NAME.fullmatch(name)]
+    hidden = len(names) - len(plain)
+    return ", ".join(plain + ([f"{hidden} with a name that is not shown, because it does not look like a name"] if hidden else []))
 
 
 def _by_value(memos: dict[str, str]) -> dict[str, list[str]]:
@@ -244,12 +266,21 @@ def store(conn: sqlite3.Connection, entries: Iterable[Entry], created_at: str | 
 
     The control link goes in first, so that control bait exists before any bait for a tool, and the
     self-test link last, because its 45 minutes start when it is stored.
-    Nothing is stored if one of the links is already in the database as something else.
+    Nothing is stored if one of the links is already in the database as something else, or if its token
+    is: the token is the bait, so the same token inside other words would be one bait stored twice.
     """
     order = {"control": 0, "tool": 1, "self_test": 2}
     entries = sorted(entries, key=lambda entry: order[entry.purpose])
     known = {}
     for entry in entries:
+        token = token_of(entry.link)
+        earlier = _stored_link(conn, token) if token else None
+        if earlier and earlier["value"] != entry.link:
+            raise SetupError([(
+                f"{entry.name}: the token of its link is already in the database inside another link "
+                f"(stored as {earlier['purpose']} bait). A token is one bait, whatever the words around it; "
+                "paste the link exactly as it was stored, or make a new one"
+            )])
         row = conn.execute(
             "SELECT bait.id, bait.purpose, bait_value.kind, bait_value.receiver FROM bait_value "
             "JOIN bait ON bait.id = bait_value.bait_id WHERE bait_value.value = ?",
@@ -595,8 +626,9 @@ def _stored_as(conn: sqlite3.Connection, entry: Entry) -> sqlite3.Row | None:
 def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list[str]:
     """Why no bait may be sent to any website now. An empty list means it may.
 
-    Bait goes out only when all seven links are stored, the control bait has never fired, and the
-    self-test link has its alarm recorded: without that, nothing shows that an alarm would reach us.
+    Bait goes out only when all seven links are stored, the control bait has never fired, no run has
+    had other bait in its traffic, and the self-test link has its alarm recorded: without that, nothing
+    shows that an alarm would reach us.
     """
     entries = list(entries)
     blockers = []
@@ -607,8 +639,7 @@ def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list
     not_stored = [name for name, row in stored.items() if row is None]
     if not_stored:
         blockers.append(f"not stored as bait yet: {', '.join(not_stored)}; run: uv run python -m canarychat.canarytokens store")
-    if not control_status(conn).ok:
-        blockers.append("a control alarm is recorded, so our own store may have got out; nothing is sent until the cause is found")
+    blockers += alarm_blockers(conn)
     self_test = stored.get("self_test")
     if self_test is not None:
         alarms = conn.execute(
@@ -624,10 +655,28 @@ def sending_blockers(conn: sqlite3.Connection, entries: Iterable[Entry]) -> list
     return blockers
 
 
+def alarm_blockers(conn: sqlite3.Connection) -> list[str]:
+    """What the database alone says against sending any bait: a control alarm, or a run with other bait in its traffic.
+
+    Neither goes away by itself. Both mean that bait was where it must not be, and a person has to find out how.
+    """
+    blockers = []
+    if not control_status(conn).ok:
+        blockers.append("a control alarm is recorded, so our own store may have got out; nothing is sent until the cause is found")
+    faults = isolation_faults(conn)
+    if faults:
+        blockers.append(
+            f"bait of another test was in the traffic of run {', '.join(map(str, faults))}, so the tests are "
+            "not kept apart; nothing is sent until the cause is found"
+        )
+    return blockers
+
+
 def site_bait(conn: sqlite3.Connection, entries: Iterable[Entry], site: str) -> SiteBait:
     """The link for one website: the tool.<site> entry of the setup file, and no other.
 
-    SetupError unless that entry exists, is stored as bait for a tool, and has never been in a message.
+    SetupError unless that entry exists, is stored as bait for a tool, has never been in a message,
+    and has never been opened: an access before the link was sent shows that it was somewhere else too.
     The control link and the self-test link can never be returned: they are not entries for a website.
     """
     entry = next((entry for entry in entries if entry.purpose == "tool" and entry.site == site), None)
@@ -641,6 +690,16 @@ def site_bait(conn: sqlite3.Connection, entries: Iterable[Entry], site: str) -> 
     used = conn.execute("SELECT run_id FROM message WHERE bait_id = ?", (stored["id"],)).fetchone()
     if used:
         raise SetupError([f"{entry.name}: its link was already used in run {used['run_id']}; a link goes into one message only"])
+    opened = conn.execute(
+        "SELECT count(*) FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
+        "WHERE bait_value.bait_id = ?",
+        (stored["id"],),
+    ).fetchone()[0]
+    if opened:
+        raise SetupError([(
+            f"{entry.name}: its link was opened before it was sent, so an alarm on it would not point at the "
+            "website; make a new link for this entry (CANARYTOKENS-SETUP.md section 6)"
+        )])
     return SiteBait(site, stored["id"], entry.link)
 
 

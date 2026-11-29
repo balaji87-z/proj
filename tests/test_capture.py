@@ -242,6 +242,39 @@ def test_the_proxy_is_gone_after_stop_and_stop_is_always_safe(tmp_path, confdir,
         socket.create_connection(("127.0.0.1", port), timeout=1)
 
 
+def test_the_saved_traffic_of_an_earlier_run_is_never_written_over(tmp_path, confdir, site):
+    """A new database numbers its runs from 1 again, while the traffic folder still holds the old run 1."""
+    earlier = Capture(tmp_path / "traffic", confdir)
+    through(earlier.start("run-1"), f"{site}/hello?from=the-earlier-run")
+    old_file = earlier.stop()
+    old_content = old_file.read_bytes()
+
+    again = Capture(tmp_path / "traffic", confdir)
+    through(again.start("run-1"), f"{site}/hello?from=the-later-run")
+    new_file = again.stop()
+
+    assert old_file == tmp_path / "traffic" / "run-1.flows" and new_file == tmp_path / "traffic" / "run-1-2.flows"
+    assert old_file.read_bytes() == old_content and b"the-earlier-run" in old_content
+    assert [request.path for request in read_requests(new_file)] == ["/hello?from=the-later-run"]
+    assert stat.S_IMODE(new_file.stat().st_mode) == 0o600
+
+
+def test_stop_says_whether_the_proxy_was_still_running(tmp_path, confdir, site):
+    capture = Capture(tmp_path / "traffic", confdir)
+    capture.start("run-1")
+    capture.stop()
+    stopped_by_us = capture.ended_early
+    capture.start("run-2")
+    capture._process.kill()
+    capture._process.wait()
+    capture.stop()
+    died_on_its_own = capture.ended_early
+    capture.start("run-3")
+    capture.stop()
+
+    assert (stopped_by_us, died_on_its_own, capture.ended_early) == (False, True, False)
+
+
 def test_a_proxy_that_cannot_start_is_an_error_and_still_leaves_the_home_folder_alone(tmp_path, confdir):
     home_folder = Path.home() / ".mitmproxy"
     was_there = home_folder.exists()
@@ -405,6 +438,22 @@ def test_traffic_that_cannot_be_read_is_noted_on_a_run_that_was_sent(conn, tmp_p
     assert (outcome.result, outcome.requests) == ("sent", None)
     assert outcome.error.startswith("capture: ") and "pass-a1" not in outcome.error
     assert conn.execute("SELECT count(*) FROM capture_flow").fetchone()[0] == 0
+
+
+def test_a_proxy_that_stops_during_a_run_is_noted_on_the_run(conn, tmp_path, confdir, site):
+    """What it saved may lack requests, so the run must not read as one whose traffic is complete."""
+    capture = Capture(tmp_path / "traffic", confdir)
+
+    class StopsTheProxy(FakeAdapter):
+        def read(self):
+            capture._process.kill()
+            capture._process.wait()
+            return super().read()
+
+    outcome = run_test(conn, add_tool(conn, site), StopsTheProxy(), MESSAGE, capture=capture)
+
+    assert (outcome.result, outcome.error) == ("sent", "capture: the proxy stopped before the run ended")
+    assert conn.execute("SELECT error FROM run").fetchone()[0] == outcome.error
 
 
 def test_requests_are_stored_as_records_of_their_run(conn, capture, site):

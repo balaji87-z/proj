@@ -2,8 +2,9 @@
 
 Applies EVIDENCE-RULES.md.
 
-So far: the two classes that follow from the purpose of the bait, and the control checks
-(EVIDENCE-RULES.md section 4, checks 2 and 3). The other classes and the result levels come later.
+So far: the two classes that follow from the purpose of the bait, the control checks
+(EVIDENCE-RULES.md section 4, checks 2 and 3), and the list of runs whose traffic held bait that was
+not their own. The other classes and the result levels come later.
 """
 
 import sqlite3
@@ -13,6 +14,8 @@ from datetime import datetime, timedelta
 # Self-test bait is made and then opened by us straight away. AWS key alerts can take 30 minutes
 # to arrive (TECH-STACK.md), so the self-test is given a little longer than that.
 SELF_TEST_WAIT = timedelta(minutes=45)
+# Saved in the error of a run whose traffic held bait that was not its own. The words are fixed: they hold no bait.
+ISOLATION_FAULT = "isolation: bait of another test was in the traffic"
 
 
 def class_from_purpose(purpose: str, made_at: str, occurred_at: str) -> str | None:
@@ -68,3 +71,16 @@ def control_status(conn: sqlite3.Connection, until: str | None = None) -> Contro
         (until,),
     ).fetchone()
     return ControlStatus(control_bait["alarms"], control_tool["alarms"], control_bait["first"])
+
+
+def isolation_faults(conn: sqlite3.Connection, until: str | None = None) -> list[int]:
+    """The runs, up to a time, whose traffic held bait that was not their own.
+
+    Each test has a new browser and a checked message, so this list should stay empty. A run on it gave
+    one test's bait to another test's tool, and an access to that bait no longer points at one tool.
+    """
+    rows = conn.execute(
+        "SELECT id FROM run WHERE instr(error, ?) > 0 AND started_at <= ? ORDER BY id",
+        (ISOLATION_FAULT, until or "9999-12-31T23:59:59.999Z"),
+    )
+    return [row["id"] for row in rows]

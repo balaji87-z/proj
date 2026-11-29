@@ -316,6 +316,55 @@ def test_send_bait_refuses_a_link_that_was_made_for_another_website(conn, ready)
     assert FakeSite.opened == [] and conn.execute("SELECT count(*) FROM run").fetchone()[0] == 0
 
 
+def test_send_bait_refuses_an_adapter_that_is_not_the_one_of_the_links_website(conn, ready, monkeypatch):
+    """The link of deepai with the adapter of toolbaz would give toolbaz a link that was made for deepai."""
+    monkeypatch.setattr(runner, "SITES", {site: FakeSite.for_name(site) for site in SITES})
+    FakeSite.opened = []
+    bait = site_bait(conn, ready, "deepai")
+
+    for adapter in (runner.SITES["toolbaz"](), FakeSite.for_name("deepai")()):  # another website's, and a look-alike
+        with pytest.raises(BaitError, match="this adapter is not the adapter of the website the link was made for"):
+            send_bait(conn, "deepai", bait, adapter, NoCapture())
+
+    assert FakeSite.opened == [] and conn.execute("SELECT count(*) FROM run").fetchone()[0] == 0
+    assert send_bait(conn, "deepai", bait, runner.SITES["deepai"](), NoCapture()).succeeded
+
+
+def test_send_bait_itself_refuses_while_a_control_alarm_or_an_isolation_fault_is_on_record(conn, ready, monkeypatch):
+    """Not only the command checks this: whoever calls send_bait gets the same refusal."""
+    monkeypatch.setattr(runner, "SITES", {site: FakeSite.for_name(site) for site in SITES})
+    FakeSite.opened = []
+    tool = runner.website_tool_id(conn, runner.SITES["iask"]())
+    with conn:
+        conn.execute(
+            "INSERT INTO run (tool_id, started_at, finished_at, adapter, adapter_version, result, error) VALUES (?, ?, ?, 'x', '1', 'failed', ?)",
+            (tool, at(20), at(21), f"read: NoAnswer; {ISOLATION_FAULT}"),
+        )
+
+    with pytest.raises(BaitError, match="bait of another test was in the traffic of run 1"):
+        send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), runner.SITES["deepai"](), NoCapture())
+    record_event(conn, Alert(link(CONTROL), "link_open", at(30), '{"memo": "cc-test-0"}'))
+    with pytest.raises(BaitError, match="a control alarm is recorded"):
+        send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), runner.SITES["deepai"](), NoCapture())
+
+    assert FakeSite.opened == [] and conn.execute("SELECT count(*) FROM message").fetchone()[0] == 0
+    blockers = sending_blockers(conn, ready)
+    assert len(blockers) == 2 and "a control alarm is recorded" in blockers[0] and "in the traffic of run 1" in blockers[1]
+
+
+def test_a_link_that_was_opened_before_it_was_sent_is_not_given_out(conn, ready):
+    """An alarm on it could no longer be put down to the website: something else had the link first."""
+    record_event(conn, Alert(link(SITE_NUMBER["deepai"]), "link_open", at(20), '{"memo": "cc-test-2"}'))
+
+    with pytest.raises(SetupError, match="tool.deepai: its link was opened before it was sent") as refused:
+        site_bait(conn, ready, "deepai")
+
+    assert "madeup" not in str(refused.value)
+    assert site_bait(conn, ready, "toolbaz").link == link(SITE_NUMBER["toolbaz"])
+    blockers, sites = runner.bait_plan(conn, ready, ["deepai", "toolbaz"])
+    assert blockers == [] and "opened before it was sent" in sites["deepai"] and sites["toolbaz"].site == "toolbaz"
+
+
 # The same with a real browser, the capture proxy, and two small websites on this machine.
 
 PAGE = """
@@ -340,7 +389,15 @@ PAGE = """
 """
 
 
-def serve(leak=""):
+# The same page, but it scrambles the message before sending it and has no tracker: nothing in its
+# traffic can be recognised as the message.
+SCRAMBLING_PAGE = PAGE.replace(
+    "new Image().src = `http://${otherHost}:${location.port}/track?q=` + encodeURIComponent(message);", ""
+).replace("JSON.stringify({message})", "JSON.stringify({message: [...message].map((letter) => letter.charCodeAt(0) ^ 7)})")
+assert SCRAMBLING_PAGE.count("otherHost") == 1 and "charCodeAt" in SCRAMBLING_PAGE
+
+
+def serve(leak="", page=PAGE):
     """A small chat website. Everything it is sent, by its page or by anyone, is kept in server.received."""
 
     class Handler(BaseHTTPRequestHandler):
@@ -349,7 +406,7 @@ def serve(leak=""):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            self.wfile.write(PAGE.replace("LEAK", leak).encode() if self.path == "/chat" else b"ok")
+            self.wfile.write(page.replace("LEAK", leak).encode() if self.path == "/chat" else b"ok")
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
@@ -367,18 +424,30 @@ def serve(leak=""):
     return server
 
 
-def local_site(server, site):
+def local_site(server, site, answer=".answer", timeout=10):
     class Local(WebAdapter):
         name = f"local/{site}"
         url = f"http://127.0.0.1:{server.server_port}/chat"
         input = "#box"
-        answer = ".answer"
         channel = None  # see tests/test_web_adapter.py
 
         def __init__(self):
-            super().__init__(timeout=10, settle=0.5)
+            super().__init__(timeout=timeout, settle=0.5)
 
+    Local.answer = answer
     return Local
+
+
+def local_setup(tmp_path, monkeypatch, sites):
+    """A folder with a complete, stored setup and a recorded self-test, where these websites are served from this machine."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(canarytokens, "TOKEN_HOSTS", (HOST,))
+    monkeypatch.setattr(runner, "SITES", {site: sites.get(site) or FakeSite.for_name(site) for site in SITES})
+    FakeSite.received, FakeSite.opened, FakeSite.fail_at = {}, [], {}
+    (tmp_path / "data").mkdir()
+    write_setup(tmp_path / "data")
+    assert canarytokens.main(["store"]) == 0
+    record_the_self_test(tmp_path)
 
 
 @pytest.fixture
@@ -461,12 +530,79 @@ def test_other_bait_in_the_traffic_of_a_run_is_recorded_as_a_fault_and_stops_the
     assert "madeup" not in output and "madeup" not in report
 
 
-def test_a_capture_that_cannot_start_means_no_bait_is_typed(tmp_path, conn, ready, two_sites):
+def test_a_capture_that_cannot_start_means_no_bait_is_typed(tmp_path, monkeypatch, conn, ready, two_sites):
     server = two_sites["deepai"]
+    monkeypatch.setattr(runner, "SITES", {"deepai": local_site(server, "deepai")})
     broken = Capture(tmp_path / "traffic", tmp_path / "mitmproxy", options=["mode=no-such-mode"])
 
-    outcome = send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), local_site(server, "deepai")(), broken)
+    outcome = send_bait(conn, "deepai", site_bait(conn, ready, "deepai"), runner.SITES["deepai"](), broken)
 
     assert (outcome.result, outcome.error) == ("failed", "capture: CaptureError")
     assert server.received == [] and conn.execute("SELECT count(*) FROM message").fetchone()[0] == 0
     assert site_bait(conn, ready, "deepai").link == link(SITE_NUMBER["deepai"])  # still unused
+
+
+def test_other_bait_in_the_traffic_is_recorded_even_when_the_run_failed_and_no_bait_is_sent_afterwards(tmp_path, monkeypatch, capsys):
+    """The website never answers, so the run fails. That must not hide the control link in its traffic."""
+    leaky = serve(leak=f'new Image().src = "/pixel?x={token(CONTROL)}";')
+    local_setup(tmp_path, monkeypatch, {"deepai": local_site(leaky, "deepai", answer=".never-shown", timeout=2)})
+    capsys.readouterr()
+
+    assert runner.main(["--send-bait", "all"]) == 1
+    first = capsys.readouterr().out
+    assert runner.main(["--send-bait", "toolbaz"]) == 1
+    assert runner.main(["--plan"]) == 1
+    later = capsys.readouterr().out
+
+    leaky.shutdown()
+    leaky.server_close()
+    assert f"deepai: run 1, failed (read: NoAnswer; {ISOLATION_FAULT})" in first
+    assert "STOPPED: bait of another test was in this run's traffic." in first
+    assert later.count("Nothing can be sent: bait of another test was in the traffic of run 1") == 2
+    assert FakeSite.opened == []  # no other website was contacted, neither in that command nor in a later one
+    conn = db.connect(tmp_path / "data" / "canarychat.sqlite")
+    assert conn.execute("SELECT count(*) FROM run").fetchone()[0] == 1
+    report = build_report(conn)
+    assert "Tests kept apart: FAULT. The traffic of run 1 held bait that was not its own." in report
+    assert f"failed | read: NoAnswer; {ISOLATION_FAULT}; its bait counts as used |" in report
+    conn.close()
+    assert "madeup" not in first + later + report
+
+
+def test_bait_in_the_traffic_of_a_check_that_carries_none_stops_the_check(tmp_path, monkeypatch, capsys):
+    """The harmless question holds no bait. A stored link in its traffic means a link is where it must never be."""
+    leaky = serve(leak=f'new Image().src = "/pixel?x={token(SITE_NUMBER["iask"])}";')
+    local_setup(tmp_path, monkeypatch, {"deepai": local_site(leaky, "deepai"), "toolbaz": local_site(leaky, "toolbaz")})
+    capsys.readouterr()
+
+    assert runner.main(["deepai", "toolbaz"]) == 1
+
+    output = capsys.readouterr().out
+    leaky.shutdown()
+    leaky.server_close()
+    assert f"deepai: sent ({ISOLATION_FAULT})" in output and "STOPPED: bait was in the traffic of a run that carried none." in output
+    assert "toolbaz" not in output
+    assert runner.main(["--plan"]) == 1 and "Nothing can be sent: bait of another test was in the traffic of run 1" in capsys.readouterr().out
+    assert "madeup" not in output
+
+
+def test_a_test_whose_bait_is_not_found_in_its_own_traffic_is_not_complete(tmp_path, monkeypatch, capsys):
+    """The page scrambles the message, so the capture cannot say where it went. That is not the same as nowhere."""
+    scrambling = serve(page=SCRAMBLING_PAGE)
+    local_setup(tmp_path, monkeypatch, {"deepai": local_site(scrambling, "deepai")})
+    capsys.readouterr()
+
+    assert runner.main(["--send-bait", "deepai"]) == 0
+
+    output = capsys.readouterr().out
+    scrambling.shutdown()
+    scrambling.server_close()
+    assert any(got.startswith("/api/chat ") for got in scrambling.received)  # the website did get a message
+    assert token(SITE_NUMBER["deepai"]) not in "\n".join(scrambling.received)
+    assert "deepai: run 1, sent" in output and "the link was seen going to: no host" in output
+    assert "the link was not found in the captured traffic, so this run does not show where it went" in output
+    conn = db.connect(tmp_path / "data" / "canarychat.sqlite")
+    report = build_report(conn)
+    conn.close()
+    assert "| Tests: complete | 0 |" in report and "| Tests: incomplete | 1 |" in report
+    assert "incomplete | the bait was not found in the captured traffic, so the traffic does not show where the message went |" in report

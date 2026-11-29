@@ -161,6 +161,29 @@ def test_each_test_is_sorted_into_complete_incomplete_failed_or_blocked(conn):
     assert f"| alpha-chat | 6 | 1 | 3 | 1 | 1 | incomplete at {at(50)} |" in section(report, 5)
 
 
+def test_a_test_is_not_complete_while_its_bait_was_found_in_none_of_its_own_requests(conn):
+    """The message did go out. If no request shows it, the capture missed how, and it cannot say where it went."""
+    tool = add_tool(conn, "alpha-chat")
+    unseen = add_run(conn, tool)
+    add_bait_message(conn, unseen, "a1")
+    add_flow(conn, unseen, "api.own-server.invalid", party="first", owner="The tool", bait_seen=0)
+    add_flow(conn, unseen, "ads.invalid", bait_seen=0)
+    full_test(conn, tool, "a2", minutes=10)
+
+    report = build_report(conn, now=at(20))
+
+    assert (count(report, "Tests: complete"), count(report, "Tests: incomplete")) == (1, 1)
+    assert f"| {unseen} | alpha-chat | {at()} | incomplete | the bait was not found in the captured traffic, so the traffic does not show where the message went |" in section(report, 6)
+
+
+def test_a_run_that_never_finished_after_its_message_was_saved_still_spent_its_bait(conn):
+    tool = add_tool(conn, "alpha-chat")
+    stopped = add_run(conn, tool, result=None)
+    add_bait_message(conn, stopped, "a1")
+
+    assert "incomplete | the run never finished; its bait counts as used |" in section(build_report(conn, now=at(5)), 6)
+
+
 def test_a_telegram_test_is_complete_without_traffic(conn):
     bot = add_tool(conn, "beta-bot", type="telegram_bot")
     add_bait_message(conn, add_run(conn, bot), "b1")
@@ -620,6 +643,25 @@ def test_a_control_alarm_is_shown_loudly(conn):
 
     assert f"Control bait: ALARM. Control bait was accessed 1 time(s), first at {at(days=1)}" in checks
     assert "publishing stops" in checks
+
+
+def test_a_run_with_bait_of_another_test_in_its_traffic_is_shown_loudly_and_stops_events_from_counting(conn):
+    control_bait(conn)
+    tool = add_tool(conn, "alpha-chat")
+    full_test(conn, tool, "a1")
+    event_id = password_tried(conn, "a1", days=2)
+    before = build_report(conn, now=at(days=3))
+    mixed = add_run(conn, add_tool(conn, "beta-chat"), result="failed", error="read: NoAnswer; isolation: bait of another test was in the traffic", days=1)
+
+    report = build_report(conn, now=at(days=3))
+
+    assert count(before, "Verified evidence") == 1 and "Tests kept apart" not in before
+    assert count(report, "Verified evidence") == 0
+    assert f"Tests kept apart: FAULT. The traffic of run {mixed} held bait that was not its own." in section(report, 2)
+    assert f"Event {event_id}" in section(report, 4)
+    assert "a run had bait of another test in its traffic, so an access may not point at one tool" in section(report, 4)
+    # A report for a time before that run does not know of it.
+    assert count(build_report(conn, now=at(60)), "Tests") == 1 and "Tests kept apart" not in build_report(conn, now=at(60))
 
 
 def test_the_self_test_line_says_whether_silence_means_anything(conn):

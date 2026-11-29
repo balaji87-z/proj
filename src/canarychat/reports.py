@@ -19,7 +19,7 @@ from pathlib import Path
 
 from canarychat import db
 from canarychat.capture import site_of
-from canarychat.classifier import control_status
+from canarychat.classifier import control_status, isolation_faults
 from canarychat.owners import current_checks
 from canarychat.receivers import self_test_status
 
@@ -67,7 +67,7 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
         "",
         "What the words mean:",
         "",
-        "- Complete test: the bait was sent, an answer came back and the traffic was captured.",
+        "- Complete test: the bait was sent, an answer came back, the traffic was captured and the bait was found in it.",
         "- Incomplete test: the message went out, but one of those parts is missing. It supports no evidence.",
         "- Failed test: the adapter broke or no answer came. Blocked test: a login or bot check stopped it.",
         "- Verified evidence: an observation that passed every check the database can make.",
@@ -102,6 +102,11 @@ def build_report(conn: sqlite3.Connection, now: str | None = None) -> str:
         "- No canary event is not proof that nothing leaked. A leak that never uses the bait is not seen.",
         "- Traffic shows only what leaves our test browser, not what a tool's own server passes on.",
         (
+            "- The bait is found in traffic only as plain text, URL-encoded, JSON-escaped or in base64. A test whose "
+            "bait was found in none of its own requests is incomplete: its page sent the message in a form the "
+            "search cannot read or on a way around the proxy, so its traffic does not show where the message went."
+        ),
+        (
             "- First party and third party compare the site of a host with the site of the tested website. "
             "They do not say who owns a host, so traffic counts as verified only when the owner is known "
             "and is not the tool's own."
@@ -130,7 +135,8 @@ def _tests(conn, until):
         "SELECT run.id, run.started_at, run.result, run.error, tool.name AS tool, tool.type, "
         "(SELECT count(*) FROM message WHERE run_id = run.id) AS messages, "
         "(SELECT count(*) FROM capture_flow WHERE run_id = run.id) AS flows, "
-        "(SELECT count(*) FROM capture_flow WHERE run_id = run.id AND bait_seen IS NULL) AS unsearched "
+        "(SELECT count(*) FROM capture_flow WHERE run_id = run.id AND bait_seen IS NULL) AS unsearched, "
+        "(SELECT count(*) FROM capture_flow WHERE run_id = run.id AND bait_seen = 1) AS found "
         "FROM run JOIN tool ON tool.id = run.tool_id WHERE run.started_at <= ? ORDER BY run.started_at, run.id",
         (until,),
     )
@@ -139,6 +145,8 @@ def _tests(conn, until):
         test = dict(row)
         if row["result"] is None:
             state, notes = "incomplete", ["the run never finished"]
+            if row["messages"]:
+                notes.append("its bait counts as used")
         elif row["result"] != "sent":
             state, notes = row["result"], [row["error"] or "no error recorded"]
             if row["messages"]:
@@ -155,6 +163,9 @@ def _tests(conn, until):
                     notes.append("no traffic was captured")
                 elif row["unsearched"]:
                     notes.append("the captured traffic was not searched for the bait")
+                elif row["messages"] and not row["found"]:
+                    # Not even the request that carried the message to the tool was recognised.
+                    notes.append("the bait was not found in the captured traffic, so the traffic does not show where the message went")
             state = "incomplete" if notes else "complete"
         tests.append(test | {"state": state, "notes": notes})
     return tests
@@ -349,6 +360,7 @@ def _contacts(conn, until):
 def _events(conn, until):
     """Accesses to bait that was made for a tool, each with the checks it does not pass."""
     control = control_status(conn, until=until)
+    faults = isolation_faults(conn, until)
     rows = conn.execute(
         "SELECT event.id, event.occurred_at, event.kind, event.class, event.raw, bait.retired_at, "
         "message.sent_at, run.result, tool.name AS tool, tool.tool_group, "
@@ -379,6 +391,8 @@ def _events(conn, until):
                 problems.append("no control bait existed at the time (check 2)")
             if not control.ok:
                 problems.append("a control alarm has been recorded (checks 2 and 3)")
+            if faults:
+                problems.append("a run had bait of another test in its traffic, so an access may not point at one tool")
             if row["retired_at"] and row["occurred_at"] >= row["retired_at"]:
                 problems.append("it came after a disclosure that held the bait (check 6)")
             if row["occurred_at"] < row["sent_at"]:
@@ -440,6 +454,13 @@ def _own_checks(conn, now, until):
         lines.append(
             f"- Control tool: ALARM. Bait sent to a tool we run ourselves was accessed "
             f"{control.control_tool_alarms} time(s). The leak is not in the tools under test."
+        )
+
+    faults = isolation_faults(conn, until)
+    if faults:
+        lines.append(
+            f"- Tests kept apart: FAULT. The traffic of run {', '.join(map(str, faults))} held bait that was not "
+            "its own. No bait is sent, and no access to bait is counted as evidence, until the cause is found."
         )
 
     days = [

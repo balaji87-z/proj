@@ -121,12 +121,15 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
    What keeps the links apart:
 
    - Nothing is sent until all seven links are stored, the self-test alarm is recorded (step 5) and no control alarm exists.
+   - A link that was opened before it was sent is not given out: an alarm on it could not be put down to the website. Make a new link for that entry (section 6).
    - A website gets the link of its own entry in the file and no other. The control link and the self-test link are not entries for a website, so they cannot be picked.
    - Before any browser opens, the message is checked: it must hold its own link, and no part of any other stored link. A message with the control link is refused by name, and the database refuses it as well.
    - A link goes into one message only. A second try is refused, by the runner and by the database.
    - A link counts as used from the moment it could have been typed. If the website fails before that (it does not load, shows a bot check, or sends the browser to another site), its link stays unused and can be tried again.
-   - The browser does not type once it has left the tested website.
-   - After each run, its traffic is searched for every other link. A find is recorded as a fault of the run and stops the sending.
+   - The browser does not type once it has left the tested website. It types only into the box of a page that is on the tested website, so a page that moves on at the last moment gets nothing.
+   - After each run, its traffic is searched for every other link. A find is recorded as a fault of the run, also when the run failed for another reason, and it stops the sending: in that command and in every later one, until the cause is found (section 6).
+   - A run is complete only if its own link was found in its own traffic. If the message went out and no request shows the link, the runner and the report say so: the traffic then does not show where the message went.
+   - Saved traffic is never written over. If the folder already holds a file for a run of the same number, from an earlier database, the new file gets a number after its name.
 
    Afterwards, `uv run python -m canarychat.reports` shows the tests and where the links were seen going.
 
@@ -143,6 +146,15 @@ No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and
 | Its link does not hold exactly one token | The link was cut off or changed while copying; copy it again |
 | It has the same link as another entry | One link was pasted twice. The words around the token do not make a link different |
 | It has the same memo as another entry | Give every entry its own memo |
+| Its memo is not shown: it looks like a link or a token | A link was pasted after `memo =`. Put the link after `link =` and the short reminder after `memo =`. The check never prints such a memo |
+| An entry or a field has a name that is not shown | Something that is not a name, perhaps a link, stands where a name belongs. Compare with `src/canarychat/canarytokens.example.toml` |
+
+`store` refuses, and stores nothing, in these cases:
+
+| The command says | What to do |
+| --- | --- |
+| Its link is already in the database as other bait | A link was pasted under the wrong entry, for example the control link under a website. Put each link back under its own entry |
+| The token of its link is already in the database inside another link | The link was changed after it was stored, or one token was pasted twice with other words around it. Paste the link exactly as Canarytokens gave it, or make a new one |
 
 The self-test command refuses an alert, and records nothing, in these cases:
 
@@ -167,8 +179,11 @@ The command cannot prove that an email came from Canarytokens. It trusts the sav
 | The control link was opened by mistake | The same: a new control link with a new memo. An alert for the old memo is then explained by your note |
 | A wrong link was stored | Records are never deleted. The old bait stays in the database and is simply never sent |
 | The file was lost | The links are still in the database. A link that was never stored must be made again |
+| The plan says a link was opened before it was sent | That link is spent. Make a new one with a new memo for that entry, and run `check` and `store` again |
+| The runner stopped: bait of another test was in a run's traffic | Send nothing. Keep the saved traffic of that run; it shows which link was there and where it went. The links concerned prove nothing any more. No command clears this: the next step is decided by a person, and starting again means new links and a new database |
 
 ## 7. Not built yet
 
 - Recording an alert for the control link or for a website link. The self-test command refuses both and says which of the two it is.
 - Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand.
+- A way to record that the cause of a control alarm or of other bait in a run's traffic was found. Until then both stop all sending for good, in that database.
