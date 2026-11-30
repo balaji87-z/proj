@@ -47,14 +47,15 @@ Check: the check of release 1 below.
 
 Stage 4: release 2, in this order.
 
-1. Decide how a record changes after it is written (fields that are filled once, or a new record for each later fact), then build the daily hash of the records (DATA-MODEL.md rule 9).
-2. Receivers: alerts of Canarytokens are fetched, not saved by hand; the fake login page on the Worker.
-3. The matcher: every event tied to one bait, one message and one tool.
-4. The classifier: the six classes that are missing, and the result levels of EVIDENCE-RULES.md.
-5. The notification to the owner within 15 minutes of an alarm.
-6. The bait maker: the program makes the values, the daily control bait and the daily self-test.
-7. Adapters for 15 more websites, from the 27 confirmed in TARGETS.md.
-8. Daily runs on a schedule, with retry and a breakage report; restore of a backup.
+1. Encrypt the bait database in the way the owner decided (PRD decision 8): an encrypted disk volume, or encryption inside the database file. It comes first, because it changes how every command opens the database (the one place in `db.py`), and with it the check of the database, the backup and the update of an older database. A backup is encrypted like the database (EVIDENCE-RULES.md section 4, check 4). The decision also says what holds for the other private files that hold bait: the saved traffic, the file with the links and the saved alert emails.
+2. Decide how a record changes after it is written (fields that are filled once, or a new record for each later fact), then build the daily hash of the records (DATA-MODEL.md rule 9).
+3. Receivers: alerts of Canarytokens are fetched, not saved by hand; the fake login page on the Worker.
+4. The matcher: every event tied to one bait, one message and one tool.
+5. The classifier: the six classes that are missing, and the result levels of EVIDENCE-RULES.md.
+6. The notification to the owner within 15 minutes of an alarm.
+7. The bait maker: the program makes the values, the daily control bait and the daily self-test.
+8. Adapters for 15 more websites, from the 27 confirmed in TARGETS.md.
+9. Daily runs on a schedule, with retry and a breakage report; restore of a backup.
 
 Check: the check of release 2 below.
 
@@ -547,9 +548,10 @@ Remaining limitations:
 7. Daily scheduled runs, with retry and a breakage report.
 8. Alarm notification to the owner.
 9. Private report of results.
+10. Encryption of the bait database and its backups (PRD decision 8).
 
-Check: 7 days of runs with no manual work; every event matched to one tool and message; control bait silent; the self-test alarm arrives every day.
-Needs from the owner: a decision on where tests are sent from (laptop or rented server), and a free Cloudflare account.
+Check: 7 days of runs with no manual work; every event matched to one tool and message; control bait silent; the self-test alarm arrives every day; the bait database and its backups are encrypted.
+Needs from the owner: a decision on where tests are sent from (laptop or rented server), a decision on how the bait database is encrypted, and a free Cloudflare account.
 
 State on 2026-11-29. Some of this was built before release 1 passed its check, because it could be tried with made-up local data.
 
@@ -564,6 +566,9 @@ State on 2026-11-29. Some of this was built before release 1 passed its check, b
 | 7. Daily runs | Partly: the daily limit, the recording of failed, blocked and interrupted runs, and the closing of runs that a killed program left unfinished; no schedule, retry or breakage report |
 | 8. Alarm notification | Not started |
 | 9. Private report | Built in a basic form. It also lists, for each tool, the owners of the sites its test runs contacted, with "owner unknown" where none is verified, and the owners that a person recorded with their sources |
+| 10. Encryption | Not started. Waiting for the owner: PRD decision 8. Until then the database and its backups are private files, which only the owner can read, and are not encrypted |
+
+Added on 2026-11-30: task 10. PRD.md section 10 says the bait database is encrypted, and decision 8 was listed as needed before release 2, but no task of this release built it. It is the first task of stage 4 in the order of work above.
 
 A test pass on 2026-11-29 over the owner checks, the report and the update of a version 1 database found three faults, now fixed and covered by tests:
 
