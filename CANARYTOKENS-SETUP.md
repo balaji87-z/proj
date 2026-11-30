@@ -160,7 +160,15 @@ Type the commands in the project folder. The commands find the `data` folder of 
    2. If you kept the management address of the control link, open that page and look at the history of the link. The management page is not the link, so opening it sets off no alarm. An access in the history with no email is a control alarm all the same, and it shows that alerts get lost: stop, and write down what the page shows and when you saw it. No command can record it without the email (section 8).
    3. Run `uv run python -m canarychat.reports`. Under its own checks the report must say that the control bait is silent, and name no safety stop. The report knows only the alerts that were recorded, which is why it comes last and is not enough alone.
 
-   Write down the day and time of this look in UTC. The one-page result says that the control link was silent up to that moment, and nothing about the time after. If a control alarm comes later, record it (step 6) and add a dated line to the result.
+   Write down the day and time of this look in UTC, and write the result with it:
+
+   ```
+   uv run python -m canarychat.reports result 2026-12-03 14:30
+   ```
+
+   The command writes `data/reports/release-1-result-<date>.md` and prints it: whether the check of release 1 is passed, and for each website where its message was seen going. It says that the control link was silent up to the time you gave, as your statement, and nothing about the time after. A time that has not come yet, or that is before the last message with bait, is refused. Without a time the result is written too, and says that the look is missing.
+
+   If a control alarm comes later, record it (step 6) and run the same command again with the same time: the result then has one more line that names the alarm, and takes nothing back.
 
 9. If an email with the memo of a website link arrives (`cc-r1-tool-1` to `cc-r1-tool-5`), at any time, save it as in step 5 and record it:
 

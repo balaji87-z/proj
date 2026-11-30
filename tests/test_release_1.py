@@ -114,8 +114,18 @@ def test_the_one_day_test_from_the_empty_file_to_the_report(tmp_path, websites, 
         assert line in report, line
     assert report.count("The bait was seen in traffic from our test browser to localhost (owner unknown) in 1 run(s)") == 5
 
+    # Step 5: the one-page result, with the time of the look at the control link. The stand-in tracker has no
+    # verified owner, so the list of companies is not whole yet and the check is not passed.
+    now = datetime.now(timezone.utc)
+    result = run(reports.main, ["result", f"{now:%Y-%m-%d}", f"{now:%H:%M}"], 1)
+    result_file = data / "reports" / f"release-1-result-{db.utc_now()[:10]}.md"
+    assert result.startswith(result_file.read_text()) and "Not passed: 2 of 3 parts hold." in result
+    assert result.count(": complete | ") == 5 and result.count("| its own site (127.0.0.1); owner unknown (localhost) | none on record |") == 5
+    assert "| The self-test alarm arrived | Passed |" in result and "| The control link stayed silent | Passed | Silent up to " in result
+    assert "The owner of a host that got the message is not verified for: local/deepai, local/toolbaz" in result
+
     # Nothing that was printed or reported holds a link, a token or an answer, and everything saved is private.
     for text in (*printed, report):
         assert "madeup" not in text and HOST not in text and "noted" not in text
-    private = [data / "canarytokens.toml", data / "canarychat.sqlite", report_file, *(data / "traffic").iterdir()]
-    assert len(private) == 8 and all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in private)
+    private = [data / "canarytokens.toml", data / "canarychat.sqlite", report_file, result_file, *(data / "traffic").iterdir()]
+    assert len(private) == 9 and all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in private)

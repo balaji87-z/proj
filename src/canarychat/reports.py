@@ -12,12 +12,20 @@ An owner counts only through the owner_check record that says how it was verifie
 Traffic to another site counts as evidence only for a tool whose own operator is verified in the same way.
 
     uv run python -m canarychat.reports     # writes data/reports/experiment-<date>.md and prints it
+
+Also the one-page result of the one-day test (ROADMAP.md, release 1, step 5). It says, for each website of
+that test, which hosts the message with its link was seen going to and who owns them, and whether the three
+parts of the check of release 1 hold. When the control link was last looked at is known to the owner only,
+so the command takes that time from the owner and says whose statement it is.
+
+    uv run python -m canarychat.reports result                   # writes data/reports/release-1-result-<date>.md and prints it
+    uv run python -m canarychat.reports result 2026-12-03 14:30  # the same, with the UTC time of the look at the control link
 """
 
 import os
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from canarychat import db
@@ -625,11 +633,10 @@ def _table(headers, rows):
     return [line(headers), line(["---"] * len(headers)), *[line(row) for row in rows]]
 
 
-def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
+def _write_private(folder: Path | None, name: str, text: str) -> Path:
     folder = report_dir() if folder is None else Path(folder)
-    text = build_report(conn)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = folder / f"experiment-{db.utc_now()[:10]}.md"
+    path = folder / name
     # The report names tools before any disclosure, so only the owner may read it.
     # Written as UTF-8 whatever encoding the system is set to: a name in the report need not fit that encoding.
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
@@ -637,13 +644,339 @@ def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
     return path
 
 
-if __name__ == "__main__":
-    db.print_what_cannot_be_encoded()
+def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
+    return _write_private(folder, f"experiment-{db.utc_now()[:10]}.md", build_report(conn))
+
+
+# The one-page result of the one-day test (ROADMAP.md, release 1, step 5).
+
+# The check of release 1 asks for this many websites.
+RESULT_SITES = 5
+_LOOK_COMMAND = "uv run python -m canarychat.reports result DATE TIME"
+
+
+class ResultRefused(Exception):
+    """The time given for the look at the control link cannot be used. No result is written."""
+
+
+def read_look(date_text: str, time_text: str) -> str:
+    """The moment of the look at the control link, typed as a date and a time in UTC, in the stored form."""
+    try:
+        moment = datetime.strptime(f"{date_text} {time_text}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        raise ResultRefused(
+            "the time of the look at the control link must be a date and a time in UTC, such as 2026-12-03 14:30"
+        ) from None
+    return db.utc_text(moment.replace(tzinfo=timezone.utc))
+
+
+def _site_results(conn, sites, until):
+    """Per website of the test: its runs that carried bait, where the bait was seen going, and the accesses to it."""
+    tests = {test["id"]: test for test in _tests(conn, until)}
+    flows = _flows_by_owner(conn, until)
+    own, _ = _own_owners(conn, flows)
+    results = []
+    for name, address in sites:
+        tool = conn.execute("SELECT id FROM tool WHERE type = 'website' AND address = ?", (address,)).fetchone()
+        runs = conn.execute(
+            "SELECT run.id, message.sent_at, message.bait_id FROM run JOIN message ON message.run_id = run.id "
+            "JOIN bait ON bait.id = message.bait_id "
+            "WHERE run.tool_id = ? AND bait.purpose = 'tool' AND message.sent_at <= ? ORDER BY message.sent_at, run.id",
+            (tool["id"] if tool else None, until),
+        ).fetchall()
+        seen, unknown = [], []
+        for flow in flows:
+            if not tool or flow["tool_id"] != tool["id"] or flow["bait_seen"] != 1:
+                continue
+            check = flow["check"]
+            if flow["party"] == "first":
+                seen.append((0, f"its own site ({flow['host']})"))
+            elif check and _name_key(check.owner) in own.get(tool["id"], ()):
+                seen.append((1, f"{check.owner}, the owner of the website itself ({flow['host']})"))
+            elif check:
+                seen.append((2, f"{check.owner} ({flow['host']})"))
+            else:
+                seen.append((3, f"{_UNKNOWN} ({flow['host']})"))
+                unknown.append(flow["host"])
+        events = [
+            row["id"]
+            for run in runs
+            for row in conn.execute(
+                "SELECT canary_event.id FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
+                "WHERE bait_value.bait_id = ? AND canary_event.occurred_at <= ? ORDER BY canary_event.id",
+                (run["bait_id"], until),
+            )
+        ]
+        results.append({
+            "name": name,
+            "runs": [tests[run["id"]] | {"sent_at": run["sent_at"]} for run in runs],
+            "seen": [text for _, text in sorted(set(seen))],
+            "unknown": sorted(set(unknown)),
+            "events": events,
+        })
+    return results
+
+
+def _sites_part(results) -> tuple[bool, str]:
+    """Part 1 of the check: for each website, a list of the companies its page sent the message to."""
+    def names(items):
+        return ", ".join(" ".join(item["name"].split()) for item in items)
+
+    unsent = [site for site in results if not site["runs"]]
+    open_ = [site for site in results if site["runs"] and not any(run["state"] == "complete" for run in site["runs"])]
+    unknown = [site for site in results if site["unknown"]]
+    missing = []
+    if len(results) < RESULT_SITES:
+        missing.append(f"the test has {len(results)} website(s), and {RESULT_SITES} are needed")
+    if unsent:
+        missing.append(f"no message with bait was sent to: {names(unsent)}")
+    if open_:
+        missing.append(f"the test is not complete for: {names(open_)}")
+    if unknown:
+        missing.append(
+            f"the owner of a host that got the message is not verified for: {names(unknown)} "
+            "(look it up and record it with its source: uv run python -m canarychat.owners record)"
+        )
+    if missing:
+        return False, "; ".join(missing)
+    return True, f"each of the {len(results)} websites has a complete test, and every host that got its message has a verified owner"
+
+
+def _self_test_part(conn, results, now, until) -> tuple[bool, str]:
+    """Part 2 of the check: the self-test alarm arrived, on each day on which bait was sent."""
+    sent_on = sorted({run["sent_at"][:10] for site in results for run in site["runs"]})
+    if sent_on:
+        without = [day for day in sent_on if not self_test_status(conn, day=day, now=now).passed]
+        if without:
+            return False, f"bait was sent on {', '.join(without)}, and no self-test alarm of that day is on record"
+        return True, f"the alarm of the self-test link is on record for {', '.join(sent_on)}, the day the bait was sent"
+    days = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT substr(created_at, 1, 10) FROM bait WHERE purpose = 'self_test' AND created_at <= ? ORDER BY 1",
+            (until,),
+        )
+    ]
+    passed = [day for day in days if self_test_status(conn, day=day, now=now).passed]
+    if passed:
+        return True, f"the alarm of the self-test link is on record for {passed[-1]}; no bait has been sent yet"
+    return False, "no self-test alarm is on record, so it is not known that an alarm would reach the database"
+
+
+def _control_part(conn, looked_at, until) -> tuple[bool, str, str | None]:
+    """Part 3 of the check: the control link stayed silent. Also the line for an alarm that came after the look."""
+    control = control_status(conn, until=until)
+    links = conn.execute("SELECT count(*) FROM bait WHERE purpose = 'control' AND created_at <= ?", (until,)).fetchone()[0]
+    first = control.first_control_bait_alarm_at
+    if not links:
+        return False, "no control link is stored, so a leak of our own store would go unnoticed", None
+    if first and (looked_at is None or first <= looked_at):
+        return False, (
+            f"ALARM: the control link, which is sent to nobody, was accessed at {first} (UTC). Our own store may "
+            "have got out, and no access to bait counts as evidence"
+        ), None
+    if looked_at is None:
+        return False, (
+            "no control alarm is on record, but the database knows only the alerts that were recorded by hand. When the "
+            "mailbox and the management page of the link were looked at is not stated (CANARYTOKENS-SETUP.md step 8). "
+            f"Give that time in UTC: {_LOOK_COMMAND}"
+        ), None
+    later = (
+        f"After that look, at {first} (UTC), the control link was accessed: a control alarm is on record. No access to "
+        "bait counts as evidence from then on (EVIDENCE-RULES.md section 4, check 2). What section 2 says about where "
+        "the messages went rests on our own traffic and stands."
+    ) if first else None
+    return True, (
+        f"silent up to {looked_at} (UTC). This is the owner's statement of that look: no alert for the control link in "
+        "the mailbox or its spam folder, and no access in the history of its management page. No control alarm from "
+        "before that time is on record. Nothing is said about the time after"
+    ), later
+
+
+def build_result(
+    conn: sqlite3.Connection, sites, looked_at: str | None = None, now: str | None = None
+) -> tuple[str, bool]:
+    """The one-page result of the one-day test as Markdown, and whether the check of release 1 is passed.
+
+    sites are the websites of the test, each as its name and the address of its tool record. looked_at is the
+    moment, in UTC, at which the owner looked at the control link (CANARYTOKENS-SETUP.md step 8); the database
+    cannot know it. It is refused (ResultRefused) when it has not come yet or is before the last message with bait.
+    Like the report, the result prints no bait value, message, answer or request path.
+    """
+    until = now or "9999-12-31T23:59:59.999Z"
+    now = now or db.utc_now()
+    if looked_at is not None:
+        last_sent = conn.execute(
+            "SELECT max(message.sent_at) FROM message JOIN bait ON bait.id = message.bait_id "
+            "WHERE bait.purpose = 'tool' AND message.sent_at <= ?",
+            (until,),
+        ).fetchone()[0]
+        if looked_at > now:
+            raise ResultRefused(f"the look at the control link is given as {looked_at}, which has not come yet")
+        if last_sent is None:
+            raise ResultRefused("no bait has been sent, so there is no test yet that a look at the control link could close")
+        # The look is typed to the minute, so one in the minute of the last message is not before it.
+        if looked_at[:16] < last_sent[:16]:
+            raise ResultRefused(
+                f"the look at the control link is given as {looked_at}, before the last message with bait was sent "
+                f"({last_sent}). Look again once every website has had its message"
+            )
+
+    results = _site_results(conn, sites, until)
+    sites_ok, sites_text = _sites_part(results)
+    self_test_ok, self_test_text = _self_test_part(conn, results, now, until)
+    control_ok, control_text, later = _control_part(conn, looked_at, until)
+    passed = sites_ok and self_test_ok and control_ok
+
+    def cells(part, ok, text):
+        return [part, "Passed" if ok else "Not passed", text[:1].upper() + text[1:]]
+
+    rows = []
+    for site in results:
+        if site["runs"]:
+            test = "; ".join(
+                f"run {run['id']}: {run['state']}" + (f" ({'; '.join(run['notes'])})" if run["notes"] else "")
+                for run in site["runs"]
+            )
+        else:
+            test = "no message with bait was sent"
+        accesses = f"{len(site['events'])}, with no class yet (event {', '.join(map(str, site['events']))})" if site["events"] else "none on record"
+        rows.append([
+            site["name"], test, ", ".join(run["sent_at"] for run in site["runs"]) or "-",
+            "; ".join(site["seen"]) or ("in no request" if site["runs"] else "-"), accesses,
+        ])
+    stray = conn.execute(
+        "SELECT count(*) FROM canary_event JOIN bait_value ON bait_value.id = canary_event.bait_value_id "
+        "JOIN bait ON bait.id = bait_value.bait_id WHERE bait.purpose = 'tool' AND canary_event.occurred_at <= ? "
+        "AND NOT EXISTS (SELECT 1 FROM message WHERE message.bait_id = bait.id)",
+        (until,),
+    ).fetchone()[0]
+    stops = safety_stops(conn, until)
+
+    lines = [
+        "# CanaryChat: result of the one-day test (release 1)",
+        "",
+        f"Made {now} (UTC) from the database. Private: nothing in it has been disclosed or published.",
+        "This result gives no result level and makes no claim about any website.",
+        "",
+        "## 1. The check of release 1",
+        "",
+        f"{'Passed' if passed else 'Not passed'}: {sum((sites_ok, self_test_ok, control_ok))} of 3 parts hold.",
+        "",
+        *_table(
+            ["Part of the check", "State", "What it rests on"],
+            [
+                cells(f"For each of the {RESULT_SITES} websites, a list of the companies its page sent the message to", sites_ok, sites_text),
+                cells("The self-test alarm arrived", self_test_ok, self_test_text),
+                cells("The control link stayed silent", control_ok, control_text),
+            ],
+        ),
+        "",
+        *([later, ""] if later else []),
+        *(
+            [
+                f"All sending of bait from this database has stopped, since {min(stop.since for stop in stops)}:",
+                *[f"- Stop {stop.id}, recorded {stop.recorded_at}: {stop.cause}." for stop in stops],
+                "",
+            ]
+            if stops
+            else []
+        ),
+        *(
+            [
+                f"{stray} access(es) are on record to a website link that went into no message. They point at our own "
+                "store or at the way the link was made, not at a website.",
+                "",
+            ]
+            if stray
+            else []
+        ),
+        "## 2. Where each website's page sent the message",
+        "",
+        *_table(["Website", "Test with bait", "Sent (UTC)", "The message was seen going to", "Accesses to its link"], rows),
+        "",
+        (
+            "\"Seen going to\" names the hosts of the requests in which the link of that website was found, in the traffic "
+            "of our own test browser. A company is named only with a record of how its ownership was verified; "
+            f"\"{_UNKNOWN}\" means it could not be verified, not that there is none."
+        ),
+        "",
+        "## 3. Limits",
+        "",
+        (
+            f"- This is one run per website. The lowest result level needs the message in traffic to another company in "
+            f"{RUNS_NEEDED} separate runs, and a verified operator of the website (EVIDENCE-RULES.md section 3). "
+            "So nothing here supports a claim, and a company that is named above is an observation only."
+        ),
+        (
+            "- Traffic shows only what leaves our test browser, not what a website's own server passes on. Requests "
+            "on a way around the capture proxy (WebRTC) are not captured, and the link is found only as plain text, "
+            "URL-encoded, JSON-escaped or in base64."
+        ),
+        (
+            "- No access to a link is not proof that a message stayed where it was sent. An access that is on record "
+            "has no class yet and is not counted for or against a website."
+        ),
+        (
+            "- The self-test and the control link are known to the database only through alert emails that were saved "
+            "and recorded by hand. The time of the look at the control link is the owner's statement."
+        ),
+        "- The details of every test are in the experiment report: uv run python -m canarychat.reports",
+    ]
+    return "\n".join(lines) + "\n", passed
+
+
+def write_result(
+    conn: sqlite3.Connection, sites, looked_at: str | None = None, folder: Path | None = None
+) -> tuple[Path, bool]:
+    text, passed = build_result(conn, sites, looked_at)
+    return _write_private(folder, f"release-1-result-{db.utc_now()[:10]}.md", text), passed
+
+
+_USAGE = (
+    "Usage: python -m canarychat.reports                    (the private experiment report)\n"
+    "       python -m canarychat.reports result             (the one-page result of the one-day test)\n"
+    "       python -m canarychat.reports result DATE TIME   (the same, with the UTC time at which you looked at the "
+    "control link, such as 2026-12-03 14:30)"
+)
+
+
+def main(arguments: list[str]) -> int:
+    result = arguments[:1] == ["result"]
+    if arguments and not (result and len(arguments) in (1, 3)):
+        print(_USAGE)
+        return 2
+    try:
+        looked_at = read_look(*arguments[1:]) if len(arguments) == 3 else None
+    except ResultRefused as refused:
+        print(f"No result was written: {refused}.")
+        return 2
     try:
         connection = db.connect()
     except (db.DatabaseRefused, db.ProjectNotFound) as refused:
-        sys.exit(f"No report was written: {refused}.")
-    written = write_report(connection)
-    connection.close()
+        print(f"No {'result' if result else 'report'} was written: {refused}.", file=sys.stderr)
+        return 1
+    try:
+        if not result:
+            written, passed = write_report(connection), True
+        else:
+            # The websites of the test are the ones the runner sends to.
+            from canarychat import runner
+
+            sites = [(site.name, site.url) for site in runner.SITES.values()]
+            written, passed = write_result(connection, sites, looked_at)
+    except ResultRefused as refused:
+        print(f"No result was written: {refused}.")
+        return 1
+    finally:
+        connection.close()
     print(written.read_text(encoding="utf-8"))
     print(f"Written to {written}")
+    if not passed:
+        print("The check of release 1 is not passed. Section 1 of the result says what is missing.")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    db.print_what_cannot_be_encoded()
+    sys.exit(main(sys.argv[1:]))

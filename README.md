@@ -1,7 +1,7 @@
 # CanaryChat
 
 CanaryChat finds out which third-party AI tools leak what people type into them.
-"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, the setup for the seven hand-made Canarytokens links of the one-day test, the sending of each website's own link in a message, a safety stop that ends all sending of bait from a database for good once its control link is opened or another test's bait is found in a run's traffic, and the keeping of what was captured when a run is stopped, crashes or is killed, marked as partial traffic. No link has been made and no bait has been sent yet.
+"CanaryChat" is a working name. Status: planning. Built so far: the database, a web adapter for five sites that records whether a test worked, traffic capture for those browser runs with first party and third party labels and the owners of the contacted hosts, the recording of canary events with the control checks and the self-test, a private experiment report, a one-page result of the one-day test, the setup for the seven hand-made Canarytokens links of the one-day test, the sending of each website's own link in a message, a safety stop that ends all sending of bait from a database for good once its control link is opened or another test's bait is found in a run's traffic, and the keeping of what was captured when a run is stopped, crashes or is killed, marked as partial traffic. No link has been made and no bait has been sent yet.
 
 ## The idea in four lines
 
@@ -71,6 +71,7 @@ uv run python -m canarychat.owners label  # fills in the owners of stored reques
 uv run python -m canarychat.owners record SITE "OWNER" "WHERE IT WAS VERIFIED"  # a person records the owner of a site the list does not know
 uv run python -m canarychat.owners withdraw SITE "WHY"  # takes such a record back
 uv run python -m canarychat.reports  # writes the private experiment report to data/reports/
+uv run python -m canarychat.reports result 2026-12-03 14:30  # writes the one-page result of the one-day test, with the UTC time at which you looked at the control link
 uv run python -m canarychat.canarytokens init   # writes the empty private file data/canarytokens.toml (CANARYTOKENS-SETUP.md)
 uv run python -m canarychat.canarytokens check  # says what is missing or wrong in that file; uses no internet
 uv run python -m canarychat.canarytokens store  # stores its seven links as bait; sends nothing

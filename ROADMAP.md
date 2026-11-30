@@ -30,7 +30,7 @@ The rest of PRD decision 5, the legal check for publishing, is the lawyer check 
 Stage 2: what release 1 still lacks in the code. All of it can be built and tried with made-up data on this machine.
 
 1. Done on 2026-11-30 (see the alert for a website link below): record an alert for a website link. The alert command refused it, so an access to bait during the test could not be put on record.
-2. The one-page result (release 1, step 5), written by a command from the stored runs. It names the moment up to which the control link was silent (the check of release 1 below).
+2. Done on 2026-11-30 (see the one-page result below): the one-page result (release 1, step 5), written by a command from the stored runs. It names the moment up to which the control link was silent (the check of release 1 below).
 3. Requests that go around the proxy (WebRTC): block them in the test browser, or mark such a test in the report.
 4. A backup made by the program before bait is sent and before an older database is brought up to date.
 5. Every test passes on the Mac and on GitHub.
@@ -44,7 +44,7 @@ Stage 3: run release 1. The owner does each step by hand; no step is done by a p
 5. `runner --plan`: nothing may block the sending.
 6. `db --backup`, then `runner --send-bait`, one website at a time, all on the same day.
 7. `reports`. For each site shown as "owner unknown", look the owner up and record it with its source: `owners record`.
-8. Look at the control link without opening it (CANARYTOKENS-SETUP.md step 8), then write the one-page result with the day and time of that look.
+8. Look at the control link without opening it (CANARYTOKENS-SETUP.md step 8), then write the one-page result with the day and time of that look: `reports result DATE TIME`. It says which parts of the check of release 1 hold.
 
 Check: the check of release 1 below.
 
@@ -133,7 +133,7 @@ State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2
 | 2. Self-test | Prepared, not done. Built: a command that reads the saved alert email, finds the stored link by the token in the alert, and records it as the self-test alarm, after which the report shows that day's self-test as passed. It refuses an alert whose token is in no stored link, an alert for a website link, a reminder that is not the memo of the self-test entry, a time before the link was stored, and a file that others can read. The same alert given twice is recorded once. An alert from more than 45 minutes after storing is recorded but does not count. A self-test that counts allows sending on its own day only (see below). It uses no internet and prints no token, link or address. Waiting for the owner: opening the stored self-test link and saving the email (CANARYTOKENS-SETUP.md step 5). An alert for the control link is not refused any more: the same command records it as a control alarm, and with it the safety stop (see below). An alert for a website link is recorded by the same command as an access to that bait, with no class (see the alert for a website link below). Open: the command cannot prove that an email came from Canarytokens |
 | 3. One message to each website | Built, not run: no bait has been sent and no website was contacted with bait. The web adapter sent a question with no bait to each of the 5 sites with traffic capture on, and read the answer. Built since: the runner takes each website's own link from the setup file, puts it into one of five hand-written messages, sends it with traffic capture on, and saves the message and the answer with the run. A plan command says what would be sent and contacts nothing. Nothing is sent until all seven links are stored, the self-test alarm is recorded and is from the same day, and no control alarm exists. A message is refused before any browser opens unless it holds its own link and no other; the control link and the self-test link can be in no message, and the database refuses them too. A link goes into one message only. A link counts as used from the moment it could have been typed; a website that fails before that keeps its link. The web adapter does not type once the browser has left the tested website. It types only into the box of a page that is on the tested website, so a page that moves on at the last moment gets nothing, and a page that was HTTPS and is no longer counts as having left. A link that was opened before it was sent is not given out. Each run's traffic is also searched for every other link. A find is marked on the run, also when the run failed for another reason, and marks the test incomplete. It is recorded as a cause of the safety stop, which ends all sending of bait from that database for good (see below). Tried only with stand-in websites on this machine: one test takes the whole way, from the empty file to the report, with five stand-in websites in a real browser through the real capture proxy. Waiting for the owner: steps 1 and 2, then the decision to send |
 | 4. Companies each site contacted | Built, tried on traffic without bait (see below). A test counts as complete only when its own link was found in its own traffic; otherwise the traffic does not show where the message went, and the report says so. Saved traffic is never written over, and a capture proxy that stopped before the run ended is noted on the run. A run that is interrupted keeps the requests that were captured until then, stored as partial traffic, and partial traffic never makes a test complete (see interrupted runs below) |
-| 5. One-page result | Not done |
+| 5. One-page result | Built, not written: a command writes it from the stored runs (see the one-page result below). No bait has been sent, so there is no test yet that it could report |
 
 For step 4, each captured request now says whether it went to the tested site or to another site, and names the company that owns the other site where the ownership list knows it. The private report lists these companies for each tool. A site the list does not know is shown as "owner unknown" until a person looks the owner up and records it with the source that verified it.
 
@@ -212,6 +212,29 @@ Still open:
 - The alert gives its time to the minute. An access in the minute in which the message was stored is taken as not before it.
 - The report says of an access that is before the message only that it is "not classified yet", because it makes that check for classified events only.
 - An alert is still recorded by hand. Nothing fetches alerts, so an access whose email nobody saves is not on record.
+
+The one-page result, built on 2026-11-30. A command writes the result of the one-day test from the database: `uv run python -m canarychat.reports result`, with the time of the look at the control link after it. Tried with dummy records, and once with five stand-in websites in a real browser through the real capture proxy; no real website was contacted.
+
+Built:
+
+- The result has three short parts. The first says whether the check of release 1 is passed, and for each of its three parts what that rests on. The second has one line for each of the five websites: its test with bait, when the message was sent, the hosts the message was seen going to with the company that owns each, and the accesses to its link that are on record. The third gives the limits.
+- "Seen going to" counts only the requests in which the link of that website was found. The website's own site is named as such. A company is named only with a record of how its ownership was verified; every other host is shown as "owner unknown".
+- The first part of the check holds only when each of the five websites has a complete test and no host that got a message has an unknown owner. What is missing is named: a website with no message, a test that is not complete, a host whose owner is not verified.
+- The second part holds when a self-test alarm is on record for each day on which bait was sent.
+- The third part cannot be read from the database, which knows only the alerts that were recorded by hand. So the owner gives the time, in UTC, of the look at the mailbox and at the management page (CANARYTOKENS-SETUP.md step 8), and the result says that the control link was silent up to then, as the owner's statement, and nothing about the time after. Without that time the part is not passed.
+- A control alarm from before the look, or with no look given, makes the third part fail and is shown as an alarm. One from after the look takes nothing back: written again with the same time of the look, the result has the same three parts and one more line that names the time of the alarm.
+- A time of the look that has not come yet, or that is before the last message with bait, is refused, and nothing is written. So is a look while no bait has been sent.
+- The file is `data/reports/release-1-result-<date>.md`, readable by the owner only. Like the report, it prints no link, message, answer or request path, gives no result level and makes no claim about a website. The command ends with an error while the check is not passed.
+
+Tests: `tests/test_result.py`, 28 tests, and the last step of the whole one-day test in `tests/test_release_1.py`. They cover: a whole test that passes; each thing that keeps the first part from passing; fewer than five websites; a self-test of another day; the result before any bait is sent; control alarms before and after the look, and with no look; accesses to a link; a result for an earlier time; the looks that are refused and the forms of time that are; the length, the tables and the wording; the private file; and the command, also for a database that others can reach, that is damaged or of an unknown version.
+
+Still open:
+
+- The time of the look is what the owner types. Nothing checks it, and it is not stored in the database: it is in the written result only.
+- A result written twice on one day replaces the first. A result of another day is a file of its own.
+- One run per website supports no result level (EVIDENCE-RULES.md section 3). The result says so.
+- The websites are the five of the runner. A website that was replaced by another keeps its runs in the database and the report, but has no line in the result.
+- The result of a real test has not been written: no bait has been sent.
 
 The self-test day, fixed on 2026-11-29. A self-test now allows bait to be sent on its own day only. Tried with stand-in websites, made-up links and a clock set by the tests.
 

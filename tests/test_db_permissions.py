@@ -340,6 +340,7 @@ def as_a_program(module, *arguments):
 COMMANDS = {
     "db": as_a_program("canarychat.db"),
     "report": as_a_program("canarychat.reports"),
+    "result": as_a_program("canarychat.reports", "result"),
     "owners label": in_process(owners, "label"),
     "owners record": in_process(owners, "record", "ads.example", "Example Ads Ltd", "its legal notice"),
     "owners withdraw": in_process(owners, "withdraw", "ads.example", "the notice names another company"),
@@ -391,7 +392,8 @@ def test_the_same_commands_use_the_database_once_it_is_private(ready_folder, fak
         code, output = COMMANDS[command](capsys)
 
     assert "is not used" not in output
-    assert code == 0, output
+    # The result is written, and says that the check of release 1 is not passed: no bait has been sent here.
+    assert code == (1 if command == "result" else 0), output
     assert mode_of(ready_folder) == 0o600
 
 
