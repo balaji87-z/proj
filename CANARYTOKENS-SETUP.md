@@ -21,6 +21,14 @@ The five websites are the ones that have an adapter: deepai, toolbaz, aichatting
 - About 20 minutes, in one sitting. The self-test link must be opened within 45 minutes of step 4.
 - The self-test and the sending on one day. A self-test allows sending on its own day only, and that day ends where either clock ends it: at midnight UTC, and at midnight on this computer. So do not start shortly before either midnight. In India, midnight UTC is 05:30 in the morning.
 - `uv sync` done once (README.md).
+- The five websites answering on that day. Before you make a link, run the check without bait:
+
+  ```
+  uv run python -m canarychat.owners fetch
+  uv run python -m canarychat.runner
+  ```
+
+  It sends each website one question that holds no bait, with traffic capture on. Go on only if every website says `sent`, and its line `the question was seen going to` names a host and not `no host`. If a website fails here, no link and no self-test is lost: its adapter is repaired first. This run uses no link, and it is one of the at most 10 runs a day for a website.
 
 ## 3. Rules that keep the bait worth something
 
@@ -38,7 +46,7 @@ A link proves something only while it exists in exactly the places we know about
 
 ## 4. Steps
 
-No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens. Step 7 is the one that contacts the websites.
+No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens. Step 7 is the one that contacts the websites with bait; the check without bait in section 2 contacts them before step 1.
 
 Type the commands in the project folder. The commands find the `data` folder of the project from any folder, but the file names you type yourself in steps 5 and 6 (`data/alerts/...`) are read from the folder you are in.
 
@@ -114,7 +122,7 @@ Type the commands in the project folder. The commands find the `data` folder of 
 
    The command records the control alarm, and with it the safety stop (section 7): from then on no command sends bait from this database. It prints `CONTROL ALARM` and the number of the record, and never a link or an address. Nothing about the alert keeps it from being recorded: not another reminder, not a time that looks wrong, not a missing setup file. If the alert cannot be read in full, it is enough that the token of the control link is in the file.
 
-7. Send each website its own link (step 3 of release 1). This is the only step that contacts the five websites, and a link that was sent cannot be taken back. First look at the plan, which contacts nothing:
+7. Send each website its own link (step 3 of release 1). This is the only step that contacts the five websites with bait, and a link that was sent cannot be taken back. First look at the plan, which contacts nothing:
 
    ```
    uv run python -m canarychat.runner --plan

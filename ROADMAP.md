@@ -37,13 +37,14 @@ Stage 2: what release 1 still lacks in the code. All of it can be built and trie
 
 Stage 3: run release 1. The owner does each step by hand; no step is done by a program on its own.
 
-1. Make the seven links by hand on Canarytokens (CANARYTOKENS-SETUP.md). A link is never pasted anywhere but into the private file.
-2. `canarytokens init`, fill in the file, `canarytokens check`, `canarytokens store`.
-3. Open the self-test link within 45 minutes, save the alert email, `canarytokens alert FILE`.
-4. `owners fetch`, then `runner --plan`: nothing may block the sending.
-5. `db --backup`, then `runner --send-bait`, one website at a time, all on the same day.
-6. `reports`. For each site shown as "owner unknown", look the owner up and record it with its source: `owners record`.
-7. Look at the control link without opening it (CANARYTOKENS-SETUP.md step 8), then write the one-page result with the day and time of that look.
+1. On the day of the test, before a link is made: `owners fetch`, then `runner` with no bait. It sends each of the five websites one question that holds no bait, with traffic capture on. Go on only if every website says `sent` and the question was seen going to a host. A website that does not answer, or whose question is seen in no request, gets its adapter repaired first, or another website takes its place. Websites change often, and they were last tried on 2026-11-29. Found here, a fault costs no link and no self-test; found while bait is sent, it costs the day. This run uses no link, and it is one of the at most 10 runs a day for a website.
+2. Make the seven links by hand on Canarytokens (CANARYTOKENS-SETUP.md). A link is never pasted anywhere but into the private file.
+3. `canarytokens init`, fill in the file, `canarytokens check`, `canarytokens store`.
+4. Open the self-test link within 45 minutes, save the alert email, `canarytokens alert FILE`.
+5. `runner --plan`: nothing may block the sending.
+6. `db --backup`, then `runner --send-bait`, one website at a time, all on the same day.
+7. `reports`. For each site shown as "owner unknown", look the owner up and record it with its source: `owners record`.
+8. Look at the control link without opening it (CANARYTOKENS-SETUP.md step 8), then write the one-page result with the day and time of that look.
 
 Check: the check of release 1 below.
 
