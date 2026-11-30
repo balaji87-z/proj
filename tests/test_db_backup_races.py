@@ -760,13 +760,14 @@ def test_a_place_where_no_folder_can_be_made_gets_no_backup(path, disk, monkeypa
 def test_leaving_the_private_folder_removes_the_second_name_and_the_folder_and_nothing_beside_them(disk):
     partial = disk / "copy.sqlite.partial"
     handle, made = made_here(partial)
-    second, made_folder = db._second_name(disk / "copy.sqlite", made)
+    second, made_folder, held = db._second_name(disk / "copy.sqlite", made)
     others = {name: put(disk / name) for name in [*BESIDE, "copy.sqlite", WORK + ".work", WORK + "-journal"]}
     assert second == disk / WORK / "copy" and second.samefile(partial) and mode_of(disk / WORK) == 0o500
 
     gone = db._leave_the_folder(disk / WORK, made_folder, made)
 
     assert gone is True and os.fstat(handle).st_nlink == 1
+    os.close(held)
     os.close(handle)
     assert names_in(disk) == sorted([*others, "copy.sqlite.partial"])
     assert {name: state(disk / name) for name in others} == others
@@ -775,24 +776,26 @@ def test_leaving_the_private_folder_removes_the_second_name_and_the_folder_and_n
 @pytest.mark.parametrize("name", INSIDE)
 def test_leaving_the_private_folder_leaves_it_when_another_program_put_a_file_into_it(disk, name):
     handle, made = made_here(disk / "copy.sqlite.partial")
-    _, made_folder = db._second_name(disk / "copy.sqlite", made)
+    _, made_folder, held = db._second_name(disk / "copy.sqlite", made)
     there = open_the_folder_and_put(disk / WORK / name)
 
     gone = db._leave_the_folder(disk / WORK, made_folder, made)
 
+    os.close(held)
     os.close(handle)
     assert gone is False and names_in(disk / WORK) == [name] and state(disk / WORK / name) == there
 
 
 def test_leaving_the_private_folder_removes_nothing_when_another_folder_has_its_name(disk):
     handle, made = made_here(disk / "copy.sqlite.partial")
-    _, made_folder = db._second_name(disk / "copy.sqlite", made)
+    _, made_folder, held = db._second_name(disk / "copy.sqlite", made)
     (disk / WORK).rename(disk / "moved-away")
     (disk / WORK).mkdir(mode=0o755)
     there = files_in(disk)
 
     gone = db._leave_the_folder(disk / WORK, made_folder, made)
 
+    os.close(held)
     os.close(handle)
     assert gone is False and files_in(disk) == there  # the other folder keeps its permissions too
 

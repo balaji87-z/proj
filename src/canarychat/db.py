@@ -939,8 +939,12 @@ def backup_dir() -> Path:
     return data_dir() / BACKUP_FOLDER
 
 
-def _what_is_there(path: Path) -> str:
-    mode = os.lstat(path).st_mode
+def _what_is_there(path: Path) -> str | None:
+    """What is under a name, or None if nothing is. One look: what is found is what is told."""
+    try:
+        mode = os.lstat(path).st_mode
+    except (OSError, ValueError):
+        return None
     return "a link" if stat.S_ISLNK(mode) else "a folder" if stat.S_ISDIR(mode) else "a file"
 
 
@@ -982,8 +986,9 @@ def _backup_place(target: Path, source: Path) -> Path:
             f"{place} is in the project folder and outside its {DATA_FOLDER} folder, where a file can end up in the "
             f"repository; inside the project a backup goes under {project / DATA_FOLDER}"
         )
-    if os.path.lexists(place):
-        raise BackupRefused(f"{place} is already there ({_what_is_there(place)}), and nothing is written over")
+    there = _what_is_there(place)
+    if there is not None:
+        raise BackupRefused(f"{place} is already there ({there}), and nothing is written over")
     partial = place.with_name(name + PARTIAL)
     if os.path.lexists(partial):
         raise _unfinished_in_the_way(partial, place)
@@ -1130,8 +1135,14 @@ def _set_the_folder(folder: Path, made_folder: os.stat_result, mode: int) -> lis
         os.close(handle)
 
 
-def _second_name(place: Path, made: os.stat_result) -> tuple[Path, os.stat_result]:
-    """Make the private folder beside the copy and give the copy a second name in it. Gives that name and the folder.
+def _second_name(place: Path, made: os.stat_result) -> tuple[Path, os.stat_result, int]:
+    """Make the private folder beside the copy and give the copy a second name in it.
+
+    Gives that name, the folder, and an open handle on the folder, which the caller closes once the folder
+    has been left. The folder is told by its number on the disk, and a number is only its own while it is
+    held open: Linux file systems such as ext4 give the number of a folder that was removed to the next one
+    that is made. Without the handle, a folder that another program made in the place of this one, after
+    removing it, would be taken for it.
 
     SQLite takes the names of its working files from the name it opens a database under: that name with
     "-journal", "-wal" or "-shm" added. Whatever lies under such a name it reads, plays into the database
@@ -1149,7 +1160,12 @@ def _second_name(place: Path, made: os.stat_result) -> tuple[Path, os.stat_resul
         raise _folder_in_the_way(place) from None
     except OSError as failure:
         raise BackupRefused(f"no folder can be made in {place.parent} ({type(failure).__name__})") from None
-    made_folder = os.lstat(folder)
+    try:
+        held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        # Under the name is no folder that can be opened any more, so nothing there is this backup's to remove.
+        raise BackupIncomplete(f"{folder} is not as this backup made it; what is there was not touched") from None
+    made_folder = os.fstat(held)
     try:
         if not stat.S_ISDIR(made_folder.st_mode) or made_folder.st_uid != os.geteuid() or stat.S_IMODE(made_folder.st_mode) & 0o077:
             raise BackupRefused(f"a folder made in {place.parent} is not this user's alone: that place does not keep permissions")
@@ -1168,15 +1184,17 @@ def _second_name(place: Path, made: os.stat_result) -> tuple[Path, os.stat_resul
             raise BackupIncomplete(f"{folder} is not as this backup made it; what is there was not touched")
     except BaseException:
         _leave_the_folder(folder, made_folder, made)
+        os.close(held)
         raise
-    return second, made_folder
+    return second, made_folder, held
 
 
 def _leave_the_folder(folder: Path, made_folder: os.stat_result, made: os.stat_result) -> bool:
     """Take the second name off the copy and take away the folder made for it, and nothing else. True if it is gone.
 
     Both are told by what they are, not by their names. The folder goes only if it is empty then: what another
-    program put into it stays, and the folder with it.
+    program put into it stays, and the folder with it. To be called while the handle on the folder that
+    _second_name gave is still open.
     """
     with suppress(OSError):
         if _set_the_folder(folder, made_folder, 0o700) is not None:
@@ -1237,7 +1255,9 @@ def backup(
     of the same name. The folder is still closed then: it takes "chmod u+w" before it can be removed.
 
     All this call ever removes is the ".partial" file it created itself, the folder it made for it and the
-    second name of the file in that folder, and it tells each by what it is, not by its name. A file that
+    second name of the file in that folder, and it tells each by what it is, not by its name. It holds the
+    file and the folder open for as long as it tells them so: what they are is a number on the disk, and on
+    Linux the number of a file or folder that is gone is given to the next one made. A file that
     another program puts under one of those names, into that folder, under the name of the backup or under
     the name of a working file of the copy or the backup, at any moment, is not written to, not played into
     the copy and not removed: the backup is refused, or given up, and that file stays as it is.
@@ -1280,13 +1300,14 @@ def backup(
         raise _unfinished_in_the_way(partial, place) from None
     except OSError as failure:
         raise BackupRefused(f"no file can be made in {place.parent} ({type(failure).__name__})") from None
+    held = None
     try:
         made = os.fstat(handle)
         made_folder = None
         try:
             if made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) & 0o077:
                 raise BackupRefused(f"a file made in {place.parent} is not this user's alone: that place does not keep permissions")
-            second, made_folder = _second_name(place, made)
+            second, made_folder, held = _second_name(place, made)
             taken_at, version, contents, size = _copy(source, second, progress, timeout)
             if not _leave_the_folder(second.parent, made_folder, made):
                 raise BackupIncomplete(
@@ -1350,6 +1371,8 @@ def backup(
         # The backup has its name. Its working name goes, if it is still the name of this file.
         _discard(partial, made)
     finally:
+        if held is not None:
+            os.close(held)
         os.close(handle)
     with suppress(OSError):
         folder = os.open(place.parent, os.O_RDONLY)
@@ -1489,4 +1512,8 @@ def main(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # On Linux the name of a folder need not be text in any encoding. A path with such a name is printed with
+    # the odd bytes spelled out, instead of the command ending in an error after its work is done.
+    with suppress(AttributeError, ValueError):
+        sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main(sys.argv[1:]))

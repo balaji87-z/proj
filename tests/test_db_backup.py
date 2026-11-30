@@ -103,10 +103,11 @@ def test_a_backup_is_a_sound_database_that_only_its_owner_can_read_and_nobody_ca
     assert db.examine(made.path) == db.Health(made.path, version=db.SCHEMA_VERSION)
     assert mode_of(made.path) == 0o400
     assert (made.size, made.sha256) == (made.path.stat().st_size, hashlib.sha256(made.path.read_bytes()).hexdigest())
-    conn = sqlite3.connect(made.path)
-    with pytest.raises(sqlite3.OperationalError, match="readonly"):
-        conn.execute("INSERT INTO bait (purpose, created_at) VALUES ('tool', ?)", (T,))
-    conn.close()
+    if os.geteuid() != 0:  # permissions do not hold root back
+        conn = sqlite3.connect(made.path)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("INSERT INTO bait (purpose, created_at) VALUES ('tool', ?)", (T,))
+        conn.close()
     assert names_in(disk) == ["copy.sqlite"]
 
 
@@ -756,6 +757,7 @@ def test_a_folder_of_another_user_is_refused(path):
     assert not os.path.lexists(Path("/tmp") / name) and not os.path.lexists(Path("/tmp") / f"{name}.partial")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="permissions do not hold root back")
 def test_a_folder_that_cannot_be_written_to_gets_no_backup(path, disk):
     database(path)
     folder = disk / "closed"

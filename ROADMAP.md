@@ -140,7 +140,7 @@ Tests cover: eleven sets of permissions that let others in for a current databas
 Still open:
 
 - The folder is not checked. A new `data` folder is made private, but in a folder that others can write to they could put another file in the place of the database. Folders made above the `data` folder get the usual permissions.
-- The check sees the permissions, not extended access lists, and it is written for macOS and Linux.
+- The check sees the permissions, not extended access lists, and it is written for macOS and Linux. (On Linux an access list of the usual kind does show in the permissions, and is refused; see the Linux review of the backup below.)
 - The traffic files and the reports are made private when they are written, but one that already exists is not checked in this way. The setup file and a saved alert email are checked.
 - A database that was open to others in the past and was made private again is accepted. Nothing records that it was open.
 - The database is still not encrypted (PRD.md, decision 8).
@@ -258,11 +258,11 @@ Remaining limitations:
 - Backups are not listed, counted or removed, and a `.partial` file that a killed backup left stays until the owner removes it, with its working folder. Both can hold bait.
 - While the copy is made, no other command can write to the database. A run that ends in that moment waits for the backup, up to five seconds; after that it fails to store its traffic, which a later command then stores as partial. A database of a few megabytes is copied in well under a second.
 - The database is read three times and the copy twice. That will be slow for a large database. The copy is no longer held in memory; see the last section on backups below.
-- The folder of a backup is checked by its permissions, not by extended access lists, and the folders above it are not checked.
+- The folder of a backup is checked by its permissions, not by extended access lists, and the folders above it are not checked. (On Linux an access list of the usual kind does show in the permissions; see the Linux review below.)
 - Values outside the lists of DATA-MODEL.md section 2 are not looked for in a backup either, for the reason given under stage 1.
 - The disk is asked to hold the backup before it is checked. Whether it does, and whether the backup can still be read a month later, is not known.
 - The backup function must not be called by a program that has the same database open itself: on macOS and Linux a second look at a file drops the locks of the first. The command does not.
-- The interruptions in the tests are made by the tests. No backup was cut off by a real power failure or a full disk. Tried with SQLite 3.53 on macOS only.
+- The interruptions in the tests are made by the tests. No backup was cut off by a real power failure. Tried with SQLite 3.53 on macOS; since then also on Linux, with a disk that was really full (see the Linux review below).
 
 Files that another program puts in the way of a backup, fixed on 2026-11-29. A backup now removes only what it made itself: the unfinished copy and, since the section after this one, the working folder it makes for it. Tried with databases in test folders and dummy records only; the other program was the test itself, or a second copy of this program that the test started.
 
@@ -287,7 +287,7 @@ Still open:
 - The look at a database and the reading of it are two steps. A file named like a write-ahead log that appears beside the database between them still has SQLite write a second file there. The same holds between the look and the use by any other command.
 - A journal beside the database itself is handled as stage 1 says: the backup refuses and leaves it, and a command that uses the database lets SQLite play it back and remove it.
 - A Ctrl-C in the instant in which the copy gets its name can leave the backup with its working name as a second name, and the command saying that no backup was made.
-- In the tests the other program acts at moments the test chooses. Real programs racing at moments of their own were tried only as five backups started at once.
+- In most tests the other program acts at moments the test chooses. Real programs racing at moments of their own were tried as five backups started at once and, since the Linux review below, as a second program that keeps putting files in the way.
 
 Backup of a large database without holding it in memory, done on 2026-11-29. The copy goes to its file while it is read, so a backup needs no more memory for a large database than for a small one. Tried with dummy databases in test folders only, up to 64 MiB in the tests and 256 MiB by hand; no real database was backed up.
 
@@ -313,9 +313,54 @@ Remaining limitations:
 - The second name is made from the working name. A program that takes over the working name in that instant has its own file given a second name in the folder. That file is not opened, not written to and not removed, and the folder stays with it. The folder itself is made and then told by what it is in two steps, with the same kind of instant between them.
 - Memory is not held by size of the database any more, but one record is still read whole, so a single record of hundreds of megabytes would be. SQLite keeps about 2 MiB of each of the two files.
 - The time grows with the database: it is read three times and the copy twice. The 256 MiB dummy database took about 1.1 seconds on this machine. No other command can write to the database for that time, and a run that ends then waits five seconds at most (see stage 2).
-- The disk needs room for the whole copy. A disk that fills up half way was not tried for real; the failures in the tests are made by the tests.
+- The disk needs room for the whole copy. A disk that fills up half way was since tried for real, on Linux and by hand (see the Linux review below); most failures in the tests are still made by the tests.
 - The backup file is not the database file byte for byte. SQLite writes three counters of its own into the header of the copy (bytes 24 to 27, 40 to 43 and 92 to 95), so the SHA-256 of a backup differs from that of the database. The records are compared, not the bytes.
-- Nothing larger than 256 MiB was tried. Memory was measured as the most the program held at any time, on macOS; nothing was run on Linux, and only SQLite 3.53 was used.
+- Nothing larger than 256 MiB was tried. Memory was measured as the most the program held at any time, on macOS; the memory test has since passed on Linux too. Only SQLite 3.53 was used.
+
+Linux review of the backup, done on 2026-11-29. The backup was written and tried on macOS only. It was now run on Linux and read for what Linux does in its own way: permissions, second names of files (hard links), folders, SQLite, the clean-up and interrupted backups. Three faults were found and fixed. Tried with dummy databases in test folders only; no real database was backed up.
+
+How it was run: in a Linux container on this Mac (kernel 6.8, Alpine 3.24, Python 3.12.16, SQLite 3.53.4), with no network, the repository read-only and every test file in the container. As an ordinary user and as root, on the container's own file system (overlayfs) and on a disk in memory (tmpfs). The container has pytest and the standard library only, so the backup tests ran there and the tests that need the browser did not.
+
+Verified findings, fixed:
+
+- A folder made by another program was taken for the working folder of the backup. The backup tells its working folder by its number on the disk (the inode number), not by its name. The file system of macOS never uses a number twice. The container's file system gave the number of a removed folder to the next folder made, 20 times out of 20, as ext4 does. So when a program of the same user removed the working folder after the copy was written and made a folder of its own under that name, that folder was taken for the working folder: an empty one was removed and the backup was made as if nothing had happened; one with a file in it had its permissions changed from 755 to 700, while the message said that nothing was touched. Now the backup holds its working folder open from the moment it is made until it is left. A number is not given away while its folder is open, so another folder is never taken for it: the backup is given up and that folder stays as it is. The unfinished copy was always held open, so it never had this fault.
+- The backup command failed after its work when a folder in the path has a name that is not text. Linux takes any bytes for a name; macOS does not. On a system set to UTF-8, the command made the backup and then ended with a traceback while it printed where the backup is, and its result said failure. The command now prints such a byte spelled out (`\udcff`). The backup function itself always worked with such names.
+- A file under the name of the backup that was taken away in the instant it was looked at ended the backup with an error that no command expects, and the backup command then said that there is no database. The place was looked at twice, once to see whether something is there and once to say what it is. It is now looked at once. The racing test below found this; it is not special to Linux.
+- Two tests failed when run as root, as tests in a Linux container often are: root is not held back by permissions. They now say so and are skipped for root, like the four that already were. Nothing in the backup was wrong there.
+
+Verified findings, nothing to fix:
+
+- All 266 backup tests that were there passed on Linux as an ordinary user, on both file systems, before any change. So did the real signals (Ctrl-C, `kill`, a closed terminal), the program killed outright, and the memory test.
+- An access list that opens a file or a folder to one other user (POSIX ACL) shows in the permissions on Linux, in the place of the group. So a database that such a list opens to another user is refused, and so is a folder that such a list lets another user write to. A folder that hands a list down to every file made in it is accepted, and the backup in it is still its owner's alone: the other user is named in its list and is given nothing, because the permissions 600 and 400 take the place of the mask of the list.
+- A folder that hands its group down (setgid) makes the working folder with permissions 2700 on Linux, not 700. It is still closed (500) before SQLite sees it, and the backup is made.
+- A second name for a link goes to the link itself on Linux; macOS follows the link. A link that takes over the working name in the instant the second name is made, or in the instant the copy gets its name, is not followed: SQLite is not given what it leads to, that file is not written to, and no backup is accepted. In the second instant the name of the backup is left as a link, as the first open point of the section on files in the way says, and the backup says that it is not one.
+- Linux has one way to ask the disk to hold a file (fsync); macOS has a stronger one that the program tries first. On Linux the copy is handed to the disk before it is checked and the folder after the copy has its name. A refusal there gives up the backup.
+- A full disk, for real: a dummy database of about 16 MiB backed up to a disk with 3 MiB. SQLite said that the disk is full, the backup was given up, nothing was left, and the room on the disk was as before. Tried by hand, for the function and for the command.
+- A database on a file system that can only be read was backed up; a backup to such a file system was refused with nothing written. Tried by hand.
+- On a folder shared from the Mac into the Linux machine (virtiofs) the backup tests passed too; that disk keeps no setgid mark, does not apply access lists and takes no name that is not text, so those tests were skipped there.
+
+Tests: `tests/test_db_backup_linux.py`, 25 tests. They cover: that the working folder is held open as soon as it is made, half way and once the copy is written; an empty folder and one with a file in it, made after the working folder was removed, through a whole backup and in the clean-up alone; that no file and no folder is left open after a backup that is made, stopped by hand, failing, or refused for its folder; something else under the name of the working folder in the instant it is made; a setgid folder; the three access lists above and one that only lets another user read a folder; a link in the two instants; a folder whose name is not text, for the function and for the command (made, and refused the second time); the order in which the copy and the folder are handed to the disk, and a disk that refuses; a copy that the system itself does not let grow past a quarter of the database (a real refused write, in a program of its own); a file taken away in the instant it is looked at; and a second program that keeps putting a file or a folder under each of the nine names in the way of a backup at moments of its own, 150 backups against it, twice. In that test between five and seven backups in ten were made and the others given up; each one made is whole, each one given up leaves nothing, and the other program finds every file as it made it.
+
+Results on 2026-11-29, final code:
+
+- Linux, the four backup test files (291 tests): ordinary user, overlayfs: 291 passed. Ordinary user, tmpfs: 291 passed. Root, overlayfs: 285 passed, 6 skipped. Root, tmpfs: 285 passed, 6 skipped. On the folder shared from the Mac: 284 passed, 7 skipped.
+- Linux, the racing test alone, 40 times as root on each file system and 25 times as an ordinary user on each, the five-commands-at-once tests with it for the ordinary user: no failure.
+- Of the 25 new tests, 8 fail on Linux on the code as it was: the two with a folder made after the working folder was removed, the held-open test, the command with a name that is not text, the file taken away in the instant it is looked at, and three that call the new code in a way the old code does not have. On macOS 19 pass and 6 are skipped (access lists and names that are not text are things of Linux).
+- macOS, every test of the project: 1164 passed, 6 skipped (the six Linux-only tests), in 126 seconds. Before the review it was 1145 tests.
+- Linux, the look of stage 1 that the backup uses (`tests/test_db_integrity.py`), ordinary user, overlayfs: 115 passed, 4 skipped. The tests there that start the commands of the browser parts could not be run in the container.
+
+Remaining limitations:
+
+- Linux was a container on a Mac. No Linux desktop or server was used, and the disk under the container's file system was not identified. Not tried: ext4, XFS and btrfs directly, network disks (NFS, SMB), USB sticks (FAT, exFAT, NTFS), disks reached through FUSE, an encrypted home folder, SELinux and AppArmor. On a disk that keeps no permissions or gives no second names the backup is refused by design; that was tried with stand-ins only, not on such a disk.
+- Only SQLite 3.53.4 and Python 3.12 were used on Linux, with the musl C library of Alpine, not the glibc of Debian, Ubuntu or Fedora. Linux systems often carry an older SQLite; none was tried.
+- As root, permissions hold nobody back. The closed working folder (500) and the read-only backup (400) are no protection against a program running as root, and a database that belongs to another user is refused for root as for anyone else (tried by hand). SQLite still makes no working file as root; that test passes.
+- Holding the working folder open closes the reuse of its number. It does not close the instants in which the system acts by name, listed in the two sections above: those are the same on Linux.
+- On a Linux system that lets a user give a second name to a file of another user (`fs.protected_hardlinks = 0`; the usual setting is 1, as on the machine used), another user who can enter the folder of the backup could give the unfinished copy a name of their own. They could not read it, and the backup would be given up, because a copy with a second name is not accepted. Not tried: the setting could not be changed in the container.
+- Access lists of other kinds (NFSv4 lists) and the lists of macOS are still not seen. The folders above the folder of a backup are still not checked.
+- The other commands print paths too. Only `python -m canarychat.db` was changed to print a name that is not text; the runner, the reports and the other commands were not looked at for this.
+- A message for a place that refuses a write names only the kind of error, which for a read-only file system is the bare word `OSError`.
+- The racing test meets what it meets: it is random, and passing says that no fault showed in these runs. The other program in it only makes files where no file is; it does not take over a name the backup has, which the open points above are about.
+- No power failure was tried, on Linux or anywhere.
 
 ## Release 2: version 0.1 (websites)
 
