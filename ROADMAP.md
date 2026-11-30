@@ -359,10 +359,52 @@ Remaining limitations:
 - Holding the working folder open closes the reuse of its number. It does not close the instants in which the system acts by name, listed in the two sections above: those are the same on Linux.
 - On a Linux system that lets a user give a second name to a file of another user (`fs.protected_hardlinks = 0`; the usual setting is 1, as on the machine used), another user who can enter the folder of the backup could give the unfinished copy a name of their own. They could not read it, and the backup would be given up, because a copy with a second name is not accepted. Not tried: the setting could not be changed in the container.
 - Access lists of other kinds (NFSv4 lists) and the lists of macOS are still not seen. The folders above the folder of a backup are still not checked.
-- The other commands print paths too. Only `python -m canarychat.db` was changed to print a name that is not text; the runner, the reports and the other commands were not looked at for this.
+- The other commands print paths too. Only `python -m canarychat.db` was changed to print a name that is not text. The runner, the reports and the other commands were looked at since and still fail there; see the next section.
 - A message for a place that refuses a write names only the kind of error, which for a read-only file system is the bare word `OSError`.
 - The racing test meets what it meets: it is random, and passing says that no fault showed in these runs. The other program in it only makes files where no file is; it does not take over a name the backup has, which the open points above are about.
 - No power failure was tried, on Linux or anywhere.
+
+Paths that the commands print, reviewed on 2026-11-29. Every module under `src/canarychat/` was read for the places where a command prints the path of a file or folder, and the commands that open no website were then run on Linux in a project folder whose name is not text. Nothing in the code was changed: this section says what was found. Tried with dummy records in test folders only.
+
+How it was run: in the Linux container of the section above (kernel 6.8, Python 3.12.16, SQLite 3.53.4), as an ordinary user, with no network and the repository read-only. The project folder had a name with one byte that is no UTF-8 (`odd-` and the byte FF), and the output was set as on a desktop whose language is UTF-8: standard output then refuses what it cannot encode, and standard error spells it out. The container has no browser, proxy or site-list package, so empty stand-ins took their place; a command that opens a website or reads a traffic file could not be run there. The same commands were run on macOS before, in a folder with an accented letter and the output set to plain ASCII, with the same results.
+
+Verified findings:
+
+- Five modules print paths: `db.py`, `runner.py`, `reports.py`, `owners.py` and `canarytokens.py`. No other module prints anything: the capture, the classifier, the bait, message and receiver modules and the adapters have no output, and the output of the proxy is thrown away.
+- Every path is printed in full, from the top folder on, so it holds the name of the home folder. A file that the owner names on the command line is printed as it was typed.
+- `runner.py` prints, all to standard output: the traffic file of a run that an earlier command left unfinished, stored or not yet stored; the traffic file of a run stopped with Ctrl-C, in two messages; the path of the database inside a refusal, in three places; and the folder of the code when the project folder cannot be told. The errors of a run, the reasons that keep bait from being sent, the causes of the stop on all sending and the lists of hosts hold no path.
+- `reports.py` prints the report file after the report (`Written to ...`), to standard output, and the path of the database inside a refusal, to standard error. The report itself holds no path.
+- `owners.py` prints, to standard output: the file of the ownership list after a fetch; the path of the database inside a refusal; the folder of the code when the project folder cannot be told; and, when the list cannot be saved, the words of the system, which quote the file.
+- `canarytokens.py` prints, to standard output: the setup file as the first line of `check` and of `store`; the setup file in the advice to make it private; the setup file after `init`, written or already there; the alert file that was named, in five refusals, twice in one of them; the setup file when it cannot be used for an alert; the path of the database inside a refusal, in two places; and the folder of the code when the project folder cannot be told.
+- `db.py` prints: the database after it is made or brought up to date; for a backup the database, the backup file, and each `.partial` file and working folder left by a killed backup; for the check the file and its journal; and every refusal, to standard error, from about fifty messages that name a file or a folder. The note about a write that was cut off goes to standard error too, from every command that opens the database.
+- What goes to standard error is always printed: a byte that is no text is spelled out (`\udcff`). So the refusals of `db.py` and of `reports.py` are safe. So is a path that is printed in quotes: the project folder named in `CANARYCHAT_PROJECT`, and the words of the system about a file.
+- What goes to standard output is printed only if the output can encode it. `python -m canarychat.db` sets its output to spell such a byte out (since the section above). The other four commands do not, and each of them ends with a traceback and exit code 1 at the first path it prints.
+
+Results on Linux, in the folder whose name is not text:
+
+- `db`, `db --check`, `db --backup`: exit 0, the path printed with the byte spelled out.
+- `canarytokens init`: the setup file was written; then a traceback, exit 1. A second `init`: traceback, exit 1.
+- `canarytokens check` and `canarytokens store`: traceback at their first line, exit 1. Nothing is checked and nothing is stored, so in such a folder no link can be stored at all.
+- `canarytokens alert FILE`, for a file that is not there: traceback, exit 1.
+- `reports`: the report was written and printed; then a traceback at its last line, exit 1.
+- `runner --recover` with no unfinished run: exit 0 (it prints no path). With a dummy run left unfinished, whose traffic file is not there: traceback, exit 1. With a database that others can read: traceback, exit 1.
+- `reports` and `db --check` with a database that others can read: exit 1, with the refusal in one line on standard error and no traceback.
+- `owners label` without an ownership list: exit 1, one line, no traceback (its message holds no path).
+- `runner --recover`, `owners label`, `canarytokens check`, `reports` and `db` with the project folder named from the current folder on: exit 1, one line that quotes the name, no traceback.
+- A request stored with the full path of its traffic file, which is what the runner writes for every request: SQLite refuses a text that is no UTF-8. Tried as one direct write of such a value to the dummy database, not in a run.
+
+Tests: none was added, because nothing was changed. Every test of the project on macOS with this section in place: 1164 passed, 6 skipped (the six Linux-only tests of the backup), in 126 seconds. The commit before it, `e72aa3d`, passed on GitHub: 1170 passed, none skipped, in 162 seconds.
+
+Remaining limitations:
+
+- Nothing is fixed. In a project folder whose name the output cannot encode, `canarytokens`, `reports`, `owners` and the runner still end with a traceback where they print a path, two of them after their work is done. The line that `db.py` has at its start would do the same for them; it was not added, because this was a review.
+- On a Linux system set to UTF-8 this takes a folder name that is not UTF-8, which is rare. On any system it also happens when the output is set to an encoding that lacks a letter of the path, for example plain ASCII and a folder with an accent. macOS itself does not allow a name that is not text.
+- Read and not run: `runner --send-bait`, `runner --plan`, the plain check of the runner, `owners fetch`, `owners record` and `owners withdraw`. They need websites, a setup that is ready, an ownership list or the network. The message after a Ctrl-C in a run was read only: it prints the traffic file, so the command would end with a traceback and exit code 1 in place of 130, with the run already on record.
+- The runner stores the full path of the traffic file with every request (`raw_ref`). In a folder whose name is not text that write is refused, so a run there would fail to store its requests before any message matters. That was not tried in a run. The stored path also holds the name of the home folder, and it names another place once the project folder is moved.
+- A traceback from an error that no command catches shows paths as well: of the code, and whatever the error names. These were not listed one by one. A database that cannot be brought up to date is one such case.
+- The printed paths hold the name of the home folder. Output of a command that is pasted into a public text carries it. The report file does not.
+- One name was tried (one byte that is no UTF-8) with one setting of the output on Linux, and one more on macOS. No test covers the four commands for this; only the backup command has one.
+- In the container the browser, proxy and site-list packages were stand-ins. What these commands do with the real packages on Linux is run on GitHub for every push, in a folder with an ordinary name.
 
 ## Release 2: version 0.1 (websites)
 
