@@ -48,7 +48,7 @@ A link proves something only while it exists in exactly the places we know about
 
 No command in steps 1 to 6 uses the internet. Only you do, in steps 2 and 5, and only with Canarytokens. Step 7 is the one that contacts the websites with bait; the check without bait in section 2 contacts them before step 1.
 
-Type the commands in the project folder. The commands find the `data` folder of the project from any folder, but the file names you type yourself in steps 5 and 6 (`data/alerts/...`) are read from the folder you are in.
+Type the commands in the project folder. The commands find the `data` folder of the project from any folder, but the file names you type yourself in steps 5, 6 and 9 (`data/alerts/...`) are read from the folder you are in.
 
 1. Write the empty file:
 
@@ -158,7 +158,7 @@ Type the commands in the project folder. The commands find the `data` folder of 
 
    1. Look in the mailbox of the project, and in its spam folder, for an email with the memo `cc-r1-control`. If there is one, record it (step 6) and stop.
    2. If you kept the management address of the control link, open that page and look at the history of the link. The management page is not the link, so opening it sets off no alarm. An access in the history with no email is a control alarm all the same, and it shows that alerts get lost: stop, and write down what the page shows and when you saw it. No command can record it without the email (section 8).
-   3. Run `uv run python -m canarychat.reports`. Under its own checks the report must say that the control bait is silent, and name no safety stop. The report knows only the alerts that were recorded, which is why it comes last and is not enough alone.
+   3. Run `uv run python -m canarychat.reports`. Under its own checks the report must say that the control bait is silent, and that no stop on all sending is on record. The report knows only the alerts that were recorded, which is why it comes last and is not enough alone.
 
    Write down the day and time of this look in UTC, and write the result with it:
 
@@ -183,7 +183,7 @@ Type the commands in the project folder. The commands find the `data` folder of 
    - If the link went into no message yet, the access does not point at a website: something else had the link first. That link is not given out any more. Make a new link for its entry (section 6).
    - If the access is from before the message was sent, the command says so, for the same reason.
    - An alert whose reminder is not the memo of the entry is recorded as well, and the command says that they differ. The token names the link.
-   - Do not send or publish anything because of such a record. Tell nobody which website it was until the checks of EVIDENCE-RULES.md section 4 are made.
+   - Publish nothing because of such a record, and tell nobody which website it was, until the checks of EVIDENCE-RULES.md section 4 are made. It does not stop the sending to the other websites: only the control link does that.
 
 ## 5. What the check refuses
 

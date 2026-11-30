@@ -742,29 +742,48 @@ def _sites_part(results) -> tuple[bool, str]:
     return True, f"each of the {len(results)} websites has a complete test, and every host that got its message has a verified owner"
 
 
-def _self_test_part(conn, results, now, until) -> tuple[bool, str]:
-    """Part 2 of the check: the self-test alarm arrived, on each day on which bait was sent."""
-    sent_on = sorted({run["sent_at"][:10] for site in results for run in site["runs"]})
-    if sent_on:
-        without = [day for day in sent_on if not self_test_status(conn, day=day, now=now).passed]
-        if without:
-            return False, f"bait was sent on {', '.join(without)}, and no self-test alarm of that day is on record"
-        return True, f"the alarm of the self-test link is on record for {', '.join(sent_on)}, the day the bait was sent"
-    days = [
+def _self_test_part(conn, results, until) -> tuple[bool, str]:
+    """Part 2 of the check: the self-test alarm arrived, on each day on which bait was sent and before it was sent.
+
+    The day is the one on which the self-test link was opened, as for the rule that allows the sending
+    (canarytokens.self_test_blocker): a link stored just before midnight and opened just after it is the
+    self-test of the new day.
+    """
+    alarms = [
         row[0]
         for row in conn.execute(
-            "SELECT DISTINCT substr(created_at, 1, 10) FROM bait WHERE purpose = 'self_test' AND created_at <= ? ORDER BY 1",
+            "SELECT canary_event.occurred_at FROM canary_event "
+            "JOIN bait_value ON bait_value.id = canary_event.bait_value_id JOIN bait ON bait.id = bait_value.bait_id "
+            "WHERE bait.purpose = 'self_test' AND canary_event.class = 'self_test' AND canary_event.occurred_at <= ? "
+            "ORDER BY canary_event.occurred_at",
             (until,),
         )
     ]
-    passed = [day for day in days if self_test_status(conn, day=day, now=now).passed]
-    if passed:
-        return True, f"the alarm of the self-test link is on record for {passed[-1]}; no bait has been sent yet"
+    first_sent = {}
+    for sent_at in sorted(run["sent_at"] for site in results for run in site["runs"]):
+        first_sent.setdefault(sent_at[:10], sent_at)
+    if first_sent:
+        without = [
+            day for day, sent_at in first_sent.items()
+            if not any(alarm[:10] == day and alarm <= sent_at for alarm in alarms)
+        ]
+        if without:
+            return False, (
+                f"bait was sent on {', '.join(without)}, and no self-test alarm of that day from before the sending is on record"
+            )
+        return True, f"the alarm of the self-test link is on record for {', '.join(first_sent)}, the day the bait was sent"
+    if alarms:
+        return True, f"the alarm of the self-test link is on record for {alarms[-1][:10]}; no bait has been sent yet"
     return False, "no self-test alarm is on record, so it is not known that an alarm would reach the database"
 
 
 def _control_part(conn, looked_at, until) -> tuple[bool, str, str | None]:
-    """Part 3 of the check: the control link stayed silent. Also the line for an alarm that came after the look."""
+    """Part 3 of the check: the control link stayed silent. Also the line for an alarm that came after the look.
+
+    It holds only while no cause of the safety stop is on record from before the look (ROADMAP.md, the check of
+    release 1): bait of another test in the traffic of a run shows, like a control alarm, that the links were not
+    kept where they belong.
+    """
     control = control_status(conn, until=until)
     links = conn.execute("SELECT count(*) FROM bait WHERE purpose = 'control' AND created_at <= ?", (until,)).fetchone()[0]
     first = control.first_control_bait_alarm_at
@@ -774,6 +793,16 @@ def _control_part(conn, looked_at, until) -> tuple[bool, str, str | None]:
         return False, (
             f"ALARM: the control link, which is sent to nobody, was accessed at {first} (UTC). Our own store may "
             "have got out, and no access to bait counts as evidence"
+        ), None
+    faults = [
+        stop for stop in safety_stops(conn, until)
+        if stop.reason == "isolation_fault" and (looked_at is None or stop.since <= looked_at)
+    ]
+    if faults:
+        return False, (
+            "no control alarm is on record, but bait of another test was in the traffic of a run (safety stop "
+            f"{', '.join(str(stop.id) for stop in faults)}, below). The links were not kept apart, so an access to "
+            "one of them could not be put down to one website"
         ), None
     if looked_at is None:
         return False, (
@@ -788,8 +817,8 @@ def _control_part(conn, looked_at, until) -> tuple[bool, str, str | None]:
     ) if first else None
     return True, (
         f"silent up to {looked_at} (UTC). This is the owner's statement of that look: no alert for the control link in "
-        "the mailbox or its spam folder, and no access in the history of its management page. No control alarm from "
-        "before that time is on record. Nothing is said about the time after"
+        "the mailbox or its spam folder, and no access in the history of its management page. No control alarm and "
+        "no other cause of a stop on all sending is on record from before that time. Nothing is said about the time after"
     ), later
 
 
@@ -824,7 +853,7 @@ def build_result(
 
     results = _site_results(conn, sites, until)
     sites_ok, sites_text = _sites_part(results)
-    self_test_ok, self_test_text = _self_test_part(conn, results, now, until)
+    self_test_ok, self_test_text = _self_test_part(conn, results, until)
     control_ok, control_text, later = _control_part(conn, looked_at, until)
     passed = sites_ok and self_test_ok and control_ok
 

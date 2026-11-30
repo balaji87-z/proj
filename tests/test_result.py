@@ -194,7 +194,24 @@ def test_the_self_test_must_be_on_record_for_the_day_the_bait_was_sent(conn):
     result, passed = build_result(conn, SITES, looked_at=LOOK, now=at(130))
 
     assert not passed
-    assert part(result, "The self-test alarm arrived") == ["Not passed", "Bait was sent on 2026-12-03, and no self-test alarm of that day is on record"]
+    assert part(result, "The self-test alarm arrived") == [
+        "Not passed", "Bait was sent on 2026-12-03, and no self-test alarm of that day from before the sending is on record",
+    ]
+
+
+def test_the_day_of_a_self_test_is_the_day_its_link_was_opened_and_it_must_be_before_the_sending(conn):
+    """As for the rule that allows the sending: a link stored just before midnight and opened just after it is today's."""
+    control_bait(conn)
+    self_test(conn, minutes=-12 * 60 - 5)  # stored at 23:55 the day before, opened at 00:00
+    runs = [full_test(conn, add_tool(conn, name), f"s{number}", minutes=10 * number) for number, name in enumerate(NAMES, start=1)]
+
+    over_midnight, passed = build_result(conn, SITES, looked_at=LOOK, now=at(130))
+
+    assert passed and part(over_midnight, "The self-test alarm arrived")[0] == "Passed"
+    with conn:  # the same alarm, as if the link had been opened only after the first message
+        conn.execute("UPDATE canary_event SET occurred_at = ? WHERE class = 'self_test'", (at(15),))
+    too_late, passed = build_result(conn, SITES, looked_at=LOOK, now=at(130))
+    assert not passed and part(too_late, "The self-test alarm arrived")[0] == "Not passed" and len(runs) == 5
 
 
 def test_before_any_bait_is_sent_the_result_says_what_is_there(conn):
@@ -228,6 +245,43 @@ def test_a_control_alarm_from_before_the_look_or_with_no_look_is_not_silence(con
     assert control[0] == "Not passed"
     assert control[1].startswith(f"ALARM: the control link, which is sent to nobody, was accessed at {at(minutes)} (UTC).")
     assert "All sending of bait from this database has stopped" in section(result, 1) and "Stop 1, recorded" in section(result, 1)
+
+
+def other_bait_in_a_run(conn, minutes):
+    """A check without bait, in whose traffic bait of another test was found: the other cause of the safety stop."""
+    run = add_run(conn, conn.execute("SELECT id FROM tool WHERE name = 'site1-chat'").fetchone()[0], error="isolation: bait of another test was in the traffic", minutes=minutes)
+    bait = conn.execute("SELECT bait_id FROM message ORDER BY id DESC LIMIT 1").fetchone()[0]
+    with conn:
+        conn.execute(
+            "INSERT INTO safety_stop (reason, recorded_at, bait_id, run_id, requests, detail) VALUES ('isolation_fault', ?, ?, ?, 1, 'found')",
+            (at(minutes), bait, run),
+        )
+
+
+@pytest.mark.parametrize("looked_at", [LOOK, None])
+def test_bait_of_another_test_in_a_run_from_before_the_look_keeps_the_third_part_from_passing(conn, looked_at):
+    """Every website has its complete test, and the control link has no alarm: the stop alone must show."""
+    one_day_test(conn)
+    other_bait_in_a_run(conn, 90)
+
+    result, passed = build_result(conn, SITES, looked_at=looked_at, now=at(130))
+
+    assert not passed and part(result, "For each of the 5 websites")[0] == "Passed"
+    control = part(result, "The control link stayed silent")
+    assert control[0] == "Not passed"
+    assert control[1].startswith("No control alarm is on record, but bait of another test was in the traffic of a run (safety stop 1, below).")
+    assert "All sending of bait from this database has stopped" in section(result, 1) and "Stop 1, recorded" in section(result, 1)
+
+
+def test_bait_of_another_test_in_a_run_after_the_look_is_shown_and_takes_nothing_back(conn):
+    one_day_test(conn)
+    before, _ = build_result(conn, SITES, looked_at=LOOK, now=at(130))
+    other_bait_in_a_run(conn, 300)
+
+    result, passed = build_result(conn, SITES, looked_at=LOOK, now=at(400))
+
+    assert passed and part(result, "The control link stayed silent") == part(before, "The control link stayed silent")
+    assert "All sending of bait from this database has stopped" in section(result, 1) and "stopped" not in before
 
 
 def test_a_control_alarm_after_the_look_adds_a_line_and_takes_nothing_back(conn):
