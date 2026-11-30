@@ -637,6 +637,7 @@ def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
 
 
 if __name__ == "__main__":
+    db.print_what_cannot_be_encoded()
     try:
         connection = db.connect()
     except (db.DatabaseRefused, db.ProjectNotFound) as refused:

@@ -1511,9 +1511,19 @@ def main(arguments: list[str]) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    # On Linux the name of a folder need not be text in any encoding. A path with such a name is printed with
-    # the odd bytes spelled out, instead of the command ending in an error after its work is done.
+def print_what_cannot_be_encoded() -> None:
+    """Make standard output spell out what it cannot encode, as standard error always does.
+
+    On Linux the name of a folder need not be text in any encoding, and an output set to plain ASCII cannot
+    encode an accented letter. A path with such a name is then printed with the odd bytes spelled out
+    (odd-\\udcff), instead of the command ending in an error where it prints the path, which can be after its
+    work is done. Every command calls this first, where it is started as a program: not in main(), which is
+    also called by code that has an output of its own.
+    """
     with suppress(AttributeError, ValueError):
         sys.stdout.reconfigure(errors="backslashreplace")
+
+
+if __name__ == "__main__":
+    print_what_cannot_be_encoded()
     sys.exit(main(sys.argv[1:]))

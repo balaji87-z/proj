@@ -397,14 +397,45 @@ Tests: none was added, because nothing was changed. Every test of the project on
 
 Remaining limitations:
 
-- Nothing is fixed. In a project folder whose name the output cannot encode, `canarytokens`, `reports`, `owners` and the runner still end with a traceback where they print a path, two of them after their work is done. The line that `db.py` has at its start would do the same for them; it was not added, because this was a review.
+- Nothing was fixed in this review. In a project folder whose name the output cannot encode, `canarytokens`, `reports`, `owners` and the runner ended with a traceback where they print a path, two of them after their work is done. This is fixed since: see the next section.
 - On a Linux system set to UTF-8 this takes a folder name that is not UTF-8, which is rare. On any system it also happens when the output is set to an encoding that lacks a letter of the path, for example plain ASCII and a folder with an accent. macOS itself does not allow a name that is not text.
 - Read and not run: `runner --send-bait`, `runner --plan`, the plain check of the runner, `owners fetch`, `owners record` and `owners withdraw`. They need websites, a setup that is ready, an ownership list or the network. The message after a Ctrl-C in a run was read only: it prints the traffic file, so the command would end with a traceback and exit code 1 in place of 130, with the run already on record.
 - The runner stores the full path of the traffic file with every request (`raw_ref`). In a folder whose name is not text that write is refused, so a run there would fail to store its requests before any message matters. That was not tried in a run. The stored path also holds the name of the home folder, and it names another place once the project folder is moved.
 - A traceback from an error that no command catches shows paths as well: of the code, and whatever the error names. These were not listed one by one. A database that cannot be brought up to date is one such case.
 - The printed paths hold the name of the home folder. Output of a command that is pasted into a public text carries it. The report file does not.
-- One name was tried (one byte that is no UTF-8) with one setting of the output on Linux, and one more on macOS. No test covers the four commands for this; only the backup command has one.
+- One name was tried (one byte that is no UTF-8) with one setting of the output on Linux, and one more on macOS. No test covered the four commands for this; only the backup command had one. The next section adds them.
 - In the container the browser, proxy and site-list packages were stand-ins. What these commands do with the real packages on Linux is run on GitHub for every push, in a folder with an ordinary name.
+
+One way for every command to print what its output cannot encode, added on 2026-11-29. It fixes what the review above found. Tried with dummy records in test folders only; no website was opened.
+
+What was changed:
+
+- `db.py` has a new function, `print_what_cannot_be_encoded()`. It holds the one line that the database command had at its start: standard output spells out what it cannot encode (`odd-\udcff`, `proj\xe9t`), as standard error always does.
+- Each of the five commands calls it first, where the file is started as a program: `db.py`, `canarytokens.py`, `owners.py`, `reports.py` and `runner.py`. It is not called in `main()`, because the tests call `main()` with an output of their own.
+- Nothing else was changed. No message was reworded and no path is printed in another form than before, where the output can encode it.
+
+Verified, on macOS, in a project folder with an accented letter and the output set to plain ASCII (each command started as a program):
+
+- `canarytokens init` writes the setup file, names it and ends with exit code 0. A second `init` says in one line that the file is there, exit code 1. Before, both ended with a traceback.
+- `canarytokens check` and `store` print the setup file as their first line and then every entry with what it lacks. Before, they ended at that first line, so nothing was checked.
+- `canarytokens alert FILE`, for a file that is not there, names the file in one line.
+- `reports` writes the report, prints it, names its file and ends with exit code 0. Before, it ended with a traceback at its last line and exit code 1, with the report already written.
+- `runner --recover`, with a dummy run left unfinished, names the traffic file in one line.
+- `runner --recover`, `owners record`, `reports` and `db --check` refuse a database that others can read in one line that names it, and leave its permissions as they are.
+- `db` and `db --check` print as before.
+- A fault that the review had not found: `owners record` with an owner whose name the output cannot encode (`Société`, output in ASCII) stored the check and then said `Not recorded`, with exit code 1, and did not label the stored requests. The error of printing the name was taken for a refusal of the record. It now prints the name spelled out, labels the requests and ends with exit code 0.
+
+Tests: new file `tests/test_command_output.py`, 26 tests. Each test of a command starts it as a program, once in a folder with an accented letter and the output set to ASCII, and once in a folder whose name is not text and the output set to UTF-8. One test reads the code and fails when a file that can be started as a program does not call the function first, so a command that is added later is held to it. Each of the five calls was taken out in turn, and each time the tests of that command failed. Every test of the project on macOS: 1179 passed, 17 skipped (the six Linux-only tests of the backup and eleven of the new ones), in 131 seconds.
+
+Remaining limitations:
+
+- The eleven tests in a folder whose name is not text can only run on Linux, and they were not run for this change: on macOS such a folder cannot be made. GitHub runs them with the next push. During the review above the same change was tried by hand on Linux, on a copy of the code, and gave the results listed here.
+- Only what is printed is covered. The runner still stores the full path of the traffic file with every request, and SQLite refuses a text that is no UTF-8, so a run in a folder whose name is not text still fails to store its requests.
+- `owners record` with an owner or a source that is not text is still refused with the words of Python's own error (`'utf-8' codec can't encode ...`), exit code 1. Nothing is stored in that case.
+- A traceback from an error that no command catches still shows paths.
+- `canarytokens.py` and `reports.py` read and write their text files in the encoding of the system, without naming one. Read only, not tried.
+- Not run: `runner --send-bait`, `runner --plan` with a setup that is ready, the plain check of the runner, `owners fetch`, and the message after a Ctrl-C in a run. They need websites or the network. They print through the same output, so the change applies to them, but no test shows it.
+- The printed paths still hold the name of the home folder.
 
 ## Release 2: version 0.1 (websites)
 

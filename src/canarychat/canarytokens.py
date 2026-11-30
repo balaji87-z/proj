@@ -970,4 +970,5 @@ def _command(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    db.print_what_cannot_be_encoded()
     sys.exit(main(sys.argv[1:]))
