@@ -3,6 +3,69 @@
 Last updated 2026-11-29. Releases match PRD.md section 12. No dates are promised.
 Each release ends with a check. The next release starts only when the check passes.
 
+## Order of work from here
+
+Written on 2026-11-29 from the state of the releases below. It adds no task: it puts the open ones in the order in which they can be done, and says who does each. A stage starts only when the check of the one before it has passed.
+
+Where the project stands: release 1 is built and not run (no Canarytokens link exists, and no bait has been sent). Release 2 is partly built: the database, the traffic capture, the owners, the report and the backup are there; the receivers, the matcher, the result levels, the notification and the daily runs are not. The nine decisions of PRD.md section 14 wait for the owner.
+
+Stage 1: decisions that only the owner can make.
+
+| Decision | Needed before |
+| --- | --- |
+| An email address of the project for the alarms of Canarytokens | Release 1 |
+| Where tests are sent from: the owner's laptop, or a rented server or VPN (PRD decision 7) | Release 1 |
+| Whether sites whose terms forbid automated use are skipped (PRD decision 5) | Release 1 |
+| How the bait database is encrypted (PRD decision 8) | Release 2 |
+| Fake servers: Canarytokens and a Cloudflare Worker, or an own domain (PRD decision 3) | Release 2 |
+| Waiting period before a tool is named: 30, 90 or 120 days (PRD decision 2) | Release 5 |
+| Name, AI model, licence, and the rule for accounts (PRD decisions 1, 4, 6 and 9) | Releases 3 to 5 |
+
+Stage 2: what release 1 still lacks in the code. All of it can be built and tried with made-up data on this machine.
+
+1. Record an alert for a website link. The alert command refuses it today, so an access to bait during the test could not be put on record.
+2. The one-page result (release 1, step 5), written by a command from the stored runs.
+3. Requests that go around the proxy (WebRTC): block them in the test browser, or mark such a test in the report.
+4. A backup made by the program before bait is sent and before an older database is brought up to date.
+5. Every test passes on the Mac and on GitHub.
+
+Stage 3: run release 1. The owner does each step by hand; no step is done by a program on its own.
+
+1. Make the seven links by hand on Canarytokens (CANARYTOKENS-SETUP.md). A link is never pasted anywhere but into the private file.
+2. `canarytokens init`, fill in the file, `canarytokens check`, `canarytokens store`.
+3. Open the self-test link within 45 minutes, save the alert email, `canarytokens alert FILE`.
+4. `owners fetch`, then `runner --plan`: nothing may block the sending.
+5. `db --backup`, then `runner --send-bait`, one website at a time, all on the same day.
+6. `reports`. For each site shown as "owner unknown", look the owner up and record it with its source: `owners record`.
+7. Write the one-page result.
+
+Check: the check of release 1 below.
+
+Stage 4: release 2, in this order.
+
+1. Decide how a record changes after it is written (fields that are filled once, or a new record for each later fact), then build the daily hash of the records (DATA-MODEL.md rule 9).
+2. Receivers: alerts of Canarytokens are fetched, not saved by hand; the fake login page on the Worker.
+3. The matcher: every event tied to one bait, one message and one tool.
+4. The classifier: the six classes that are missing, and the result levels of EVIDENCE-RULES.md.
+5. The notification to the owner within 15 minutes of an alarm.
+6. The bait maker: the program makes the values, the daily control bait and the daily self-test.
+7. Adapters for 15 more websites, from the 27 confirmed in TARGETS.md.
+8. Daily runs on a schedule, with retry and a breakage report; restore of a backup.
+
+Check: the check of release 2 below.
+
+Stage 5: release 3. The owner first: a separate Telegram account on a second number, and 3 more bots and 10 more extensions with their store IDs for TARGETS.md. Then the Telegram adapter with link previews off, our own control bot and 20 bots; then the extension adapter and 10 extensions. Check: the check of release 3 below.
+
+Stage 6: release 4. A local AI model writes the messages, then the incident summaries from structured data only. Check: the check of release 4 below.
+
+Stage 7: release 5. The lawyer check comes first, before any finding is made public (ETHICS-AND-LEGAL.md section 5). Then the evidence report and the disclosure process, the leak board, the block list and the data export, and the other documents. Check: the check of release 5 below.
+
+What holds at every stage:
+
+- No bait goes to a real website until the program allows it: seven links stored, a self-test alarm of the same day, no control alarm.
+- The bait database, the file with the links, saved traffic and saved alert emails are never committed.
+- Each step ends with tests and an entry in this file.
+
 ## Release 0: research and decisions
 
 Status: partly done.
@@ -453,11 +516,11 @@ Verified, on macOS:
 - A request read from a traffic file inside the project folder names it from that folder on, and no part of the path above the project is in the pointer. The three ways of reading a traffic file give the same pointer for the same request; the runner matches one against the other when it records bait of another test. A file outside the project folder is named by its full path.
 - A request is stored in a project folder with an accented letter in its name, and its pointer leads back to the file.
 
-Tests: 16 new ones, in `tests/test_capture.py` (4), `tests/test_owners.py` (6) and `tests/test_command_output.py` (6). Two older tests of the capture were brought in line with the new pointer. Seven of the changed places were taken out in turn, and each time tests failed. The two in `canarytokens init` cannot fail a test: the empty setup file holds plain ASCII only. Every test of the project on macOS: 1194 passed, 18 skipped (the six Linux-only tests of the backup, the eleven of the section above and one new one), in 136 seconds.
+Tests: 16 new ones, in `tests/test_capture.py` (4), `tests/test_owners.py` (6) and `tests/test_command_output.py` (6). Two older tests of the capture were brought in line with the new pointer. Seven of the changed places were taken out in turn, and each time tests failed. The two in `canarytokens init` cannot fail a test: the empty setup file holds plain ASCII only. Every test of the project on macOS: 1194 passed, 18 skipped (the six Linux-only tests of the backup, the eleven of the section above and one new one), in 136 seconds. The commit with this change, `8f86a0a`, passed on GitHub, on Ubuntu: 1212 passed, none skipped, in 212 seconds.
 
 Remaining limitations:
 
-- A request stored in a project folder whose name is not text: the test for it can only run on Linux and was not run for this change. GitHub runs it with the next push. On macOS the same test runs with an accented letter in the name.
+- A request stored in a project folder whose name is not text: the test for it can only run on Linux, so a run of the tests on the Mac skips it; the run on GitHub for each push does not. On macOS the same test runs with an accented letter in the name.
 - A whole run in such a folder was not tried: the proxy and the browser are started with paths in that folder, and whether they take them is not known. Only the storing of requests from a traffic file that is already there is covered.
 - A traffic file outside the project folder is still stored by its full path, in `raw_ref` and in `traffic_file`. If that path is not text, the database refuses it as before. The commands always save traffic inside the project folder; only code that names another folder gets there.
 - Records written before this change keep the full path. They are not rewritten: records are never changed. Nothing in the code reads the path part of an older pointer.
