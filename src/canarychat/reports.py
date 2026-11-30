@@ -631,7 +631,8 @@ def write_report(conn: sqlite3.Connection, folder: Path | None = None) -> Path:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = folder / f"experiment-{db.utc_now()[:10]}.md"
     # The report names tools before any disclosure, so only the owner may read it.
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+    # Written as UTF-8 whatever encoding the system is set to: a name in the report need not fit that encoding.
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
         file.write(text)
     return path
 
@@ -644,5 +645,5 @@ if __name__ == "__main__":
         sys.exit(f"No report was written: {refused}.")
     written = write_report(connection)
     connection.close()
-    print(written.read_text())
+    print(written.read_text(encoding="utf-8"))
     print(f"Written to {written}")

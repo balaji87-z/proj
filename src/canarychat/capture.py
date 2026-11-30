@@ -229,7 +229,7 @@ class Request:
     host: str
     path: str
     party: str | None  # first or third, see party_of(); None: no website was given to measure against
-    raw_ref: str  # the saved file and the ID of the flow inside it
+    raw_ref: str  # the saved file, as db.stored_path() names it, and the ID of the flow inside it
     bait_seen: int | None  # None: nothing was searched for
     bait_encoding: str | None
 
@@ -286,6 +286,9 @@ def _read(path, search_for, website, groups, as_far_as_it_goes: bool) -> Traffic
     forms = [form for text in search_for for form in _forms(text)]
     others = {key: [form for text in texts for form in _forms(text)] for key, texts in groups.items()}
     own_site = site_of(website) if website else None
+    # Named as run.traffic_file names it: from the project folder on, so the name of the folders above it, which
+    # need not even be text, is not stored with every request, and the pointer holds when the project is moved.
+    saved_file = db.stored_path(path)
     requests, found, cut_off = [], [], False
     with open(path, "rb") as file:
         flows = iter(flow_io.FlowReader(file).stream())
@@ -313,14 +316,14 @@ def _read(path, search_for, website, groups, as_far_as_it_goes: bool) -> Traffic
                 host=sent.pretty_host,
                 path=sent.path,
                 party=_party(sent.pretty_host, own_site),
-                raw_ref=f"{path}#{flow.id}",
+                raw_ref=f"{saved_file}#{flow.id}",
                 bait_seen=seen,
                 bait_encoding=encoding,
             ))
             for key, group in others.items():
                 other = next((name for name, form in group if form in haystack), None)
                 if other:
-                    found.append(Found(key, f"{path}#{flow.id}", sent.pretty_host, other))
+                    found.append(Found(key, f"{saved_file}#{flow.id}", sent.pretty_host, other))
     return Traffic(requests, found, cut_off)
 
 

@@ -98,7 +98,7 @@ One row per network request seen during a run.
 | host_owner | The company that owns the host, as written when the request was labelled. Empty means unknown: the owner could not be verified. Filled after capture, and only where it is empty. The party label compares names only: a tool's own second domain is also labelled third, so "Shares prompts" needs an owner that is known and is not the tool's own, and a verified owner of the tool's own site to compare it with |
 | owner_check_id | The owner_check that verified host_owner. The database refuses an owner without one. Reports read the owner through this link, so a check that was corrected or taken back changes what they show |
 | bait_seen, bait_encoding | Whether the bait appears in the request, and in which encoding: plain, url, json or base64. Empty when the request was not searched |
-| raw_ref | Pointer to the full saved request: the traffic file of the run, then `#`, then the ID of the request inside it |
+| raw_ref | Pointer to the full saved request: the traffic file of the run, then `#`, then the ID of the request inside it. The file is named as in the run's traffic_file: from the project folder on (`data/traffic/run-7.flows#...`) when it is inside that folder, by its full path otherwise. Records written before 2026-11-29 hold the full path in every case |
 
 ### owner_check
 

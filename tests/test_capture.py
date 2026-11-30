@@ -5,7 +5,9 @@ import gzip
 import hashlib
 import ipaddress
 import json
+import os
 import re
+import shutil
 import socket
 import ssl
 import stat
@@ -27,7 +29,9 @@ from cryptography.x509.oid import NameOID
 from canarychat import db, runner
 from canarychat.adapters import Adapter
 from canarychat.adapters.web import WebAdapter
-from canarychat.capture import Capture, CaptureError, Found, find_texts, party_of, read_requests, save_requests, site_of
+from canarychat.capture import (
+    Capture, CaptureError, Found, find_texts, party_of, read_requests, read_traffic, save_requests, site_of,
+)
 from canarychat.owners import OwnerList, record_owner
 from canarychat.runner import run_test, reference_website
 
@@ -212,7 +216,7 @@ def test_each_request_is_read_with_its_details(capture, site):
     assert (first.method, first.host, first.path) == ("GET", "127.0.0.1", "/hello?x=1")
     assert (second.method, second.host, second.path) == ("POST", "localhost", "/api/chat")
     assert db.UTC_TEXT.fullmatch(first.time) and before <= first.time <= second.time <= db.utc_now()
-    assert first.raw_ref.startswith(f"{path}#") and first.raw_ref != second.raw_ref
+    assert first.raw_ref.startswith("traffic/run-1.flows#") and first.raw_ref != second.raw_ref
     assert (first.bait_seen, first.bait_encoding) == (None, None)
 
 
@@ -374,7 +378,7 @@ def test_a_browser_run_stores_every_request_with_the_run(conn, capture, site):
     for row in stored.values():
         assert run["started_at"] <= row["time"] <= run["finished_at"]
         saved_file, flow_id = row["raw_ref"].split("#")
-        assert Path(saved_file) == outcome.traffic and flow_id
+        assert db.path_from_stored(saved_file) == outcome.traffic and flow_id
     assert outcome.traffic.name == f"run-{outcome.run_id}.flows"
     assert LINK.encode() in outcome.traffic.read_bytes()
 
@@ -493,6 +497,65 @@ def test_requests_are_stored_as_records_of_their_run(conn, capture, site):
     row = dict(conn.execute("SELECT * FROM capture_flow").fetchone())
     assert (row["run_id"], row["method"], row["host"], row["path"]) == (run, "GET", "127.0.0.1", "/hello")
     assert (row["host_owner"], row["party"], row["bait_seen"], row["raw_ref"]) == (None, None, 0, requests[0].raw_ref)
+
+
+# How a stored request names its traffic file.
+
+
+def test_a_request_names_its_traffic_file_from_the_project_folder_on(capture, site, tmp_path):
+    """Each request was stored with the full path of its traffic file: with the names of all the folders above the
+    project, the home folder among them. A folder name that is not text made the database refuse the record."""
+    through(capture.start("run-1"), f"{site}/hello?q={quote(LINK, safe='')}")
+    path = capture.stop()
+
+    traffic = read_traffic(path, groups={"bait 1": [LINK]})
+
+    ref = traffic.requests[0].raw_ref
+    saved_file, _, flow_id = ref.partition("#")
+    assert saved_file == "traffic/run-1.flows" == db.stored_path(path) and flow_id
+    assert db.path_from_stored(saved_file) == path and path.is_relative_to(tmp_path)
+    # Every way of reading the file names a request in the same way: the runner matches one against the other.
+    assert [found.raw_ref for found in traffic.found] == [ref]
+    assert [request.raw_ref for request in read_requests(path)] == [ref]
+    assert [found.raw_ref for found in find_texts(path, {"bait 1": [LINK]})] == [ref]
+
+
+def test_a_traffic_file_outside_the_project_folder_is_named_by_its_full_path(capture, site, tmp_path_factory):
+    through(capture.start("run-1"), f"{site}/hello")
+    outside = (tmp_path_factory.mktemp("elsewhere") / "run-1.flows").resolve()
+    shutil.copy(capture.stop(), outside)
+
+    (request,) = read_requests(outside)
+
+    assert request.raw_ref.startswith(f"{outside}#") and db.path_from_stored(request.raw_ref.partition("#")[0]) == outside
+
+
+@pytest.mark.parametrize("name", ["proj\u00e9t".encode(), b"odd-\xff"], ids=["a name with an accent", "a name that is not text"])
+def test_requests_are_stored_whatever_the_name_of_the_project_folder_is(capture, site, tmp_path, monkeypatch, name):
+    """Linux takes any bytes for the name of a folder. The database takes text only, and refused every request
+    of a run in such a folder, because each was stored with the full path of the traffic file."""
+    project = Path(os.fsdecode(os.fsencode(tmp_path) + b"/" + name))
+    try:
+        project.mkdir(mode=0o700)
+    except OSError as failure:
+        pytest.skip(f"this disk takes no name that is not text ({type(failure).__name__})")
+    monkeypatch.setenv(db.PROJECT_VARIABLE, str(project))
+    through(capture.start("run-1"), f"{site}/hello")
+    saved = project / "data" / "traffic" / "run-1.flows"
+    saved.parent.mkdir(mode=0o700, parents=True)
+    shutil.copy(capture.stop(), saved)
+    conn = db.connect()
+    with conn:
+        run = conn.execute(
+            "INSERT INTO run (tool_id, started_at, adapter, adapter_version) VALUES (?, ?, 'local', '1')",
+            (add_tool(conn, site), db.utc_now()),
+        ).lastrowid
+
+    assert save_requests(conn, run, read_requests(saved, [LINK])) == 1
+
+    saved_file, _, flow_id = conn.execute("SELECT raw_ref FROM capture_flow").fetchone()["raw_ref"].partition("#")
+    conn.close()
+    assert saved_file == "data/traffic/run-1.flows" and flow_id and db.path_from_stored(saved_file) == saved
 
 
 SITE = "https://www.chat.example.com/talk?new=1"

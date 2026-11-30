@@ -78,6 +78,8 @@ class OwnerList:
             company = _tidy(company)
             if not company or not isinstance(listed, list) or not all(isinstance(site, str) for site in listed):
                 raise OwnerListError("the ownership list is not an entity map")
+            if not all(map(_is_text, (company, *listed))):
+                raise OwnerListError("the ownership list holds a name that is not text")
             for site in listed:
                 site = site.strip().rstrip(".").lower()
                 if site and sites.setdefault(site, company) != company:
@@ -107,6 +109,19 @@ class OwnerList:
 def _tidy(text: str) -> str:
     """A name or a source on one line, without spaces around it or runs of spaces inside it."""
     return " ".join(text.split())
+
+
+def _is_text(text: str) -> bool:
+    """Whether this can be stored. What a command line gives in an encoding that is not UTF-8 cannot: the
+    bytes that are no text are kept in it as they came, and the database takes text only."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+_NOT_TEXT = "the {} that was given is not text in UTF-8, so it cannot be stored; nothing was recorded"
 
 
 def identify(host: str, owners: OwnerList | None, website: str | None = None, operator: str | None = None) -> str | None:
@@ -198,6 +213,9 @@ def record_owner(
         raise ValueError("no owner was given")
     if not source:
         raise ValueError("an owner is recorded only with the source that verified it")
+    for what, given in (("host name", site), ("owner", owner), ("source", source)):
+        if not _is_text(given):
+            raise ValueError(_NOT_TEXT.format(what))
     listed = owners.owner_of(site) if owners else None
     if listed:
         raise ValueError(f"the ownership list already names the owner of {site}: {listed}")
@@ -211,6 +229,9 @@ def withdraw_owner(conn: sqlite3.Connection, host: str, reason: str, checked_at:
     """Take back the owner a person recorded for a site, so that it is unknown again. Returns the ID of the new check."""
     site = site_of(host)
     reason = _tidy(reason)
+    for what, given in (("host name", site or ""), ("reason", reason)):
+        if not _is_text(given):
+            raise ValueError(_NOT_TEXT.format(what))
     earlier = manual_check(conn, site) if site else None
     if not earlier or earlier.owner is None:
         raise ValueError(f"no owner recorded by a person is in place for {site or 'this host'}")

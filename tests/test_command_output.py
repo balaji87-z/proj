@@ -9,10 +9,15 @@ and these tests start each of them as a program in a project folder with such a 
 The folder whose name is not text can only be made on Linux; the tests with it are skipped elsewhere, and
 say so. The folder with an accented letter and an output set to ASCII runs everywhere.
 
+Two more things of the same kind are tested here. A name that the owner types on the command line in an
+encoding that is not UTF-8 is refused in plain words. And the files that the commands read and write as
+text are UTF-8 on a system that is set to another encoding.
+
 Only files in test folders are used, and every record is a dummy. No command here opens a website, and
 the names of sites and owners are made up, on a host that cannot resolve.
 """
 
+import codecs
 import io
 import os
 import stat
@@ -37,14 +42,17 @@ NAMES = [
 class Project:
     """A project folder of a test, and the commands started in it with the output that cannot encode its name."""
 
-    def __init__(self, folder: Path, encoding: str):
+    def __init__(self, folder: Path, encoding: str, system: dict[str, str] | None = None):
         self.folder = folder
         self.encoding = encoding
+        self.system = system or {}  # settings of the system that the commands are started with
         self.database = folder / db.DATA_FOLDER / db.DATABASE_NAME
 
-    def run(self, *arguments) -> subprocess.CompletedProcess:
-        settings = {**os.environ, db.PROJECT_VARIABLE: str(self.folder), "PYTHONIOENCODING": f"{self.encoding}:strict"}
-        return subprocess.run([sys.executable, "-m", *map(os.fsencode, arguments)], capture_output=True, env=settings)
+    def run(self, *arguments, module: bool = True) -> subprocess.CompletedProcess:
+        kept = {name: value for name, value in os.environ.items() if not (self.system and name.startswith(("LC_", "LANG")))}
+        settings = {**kept, **self.system, db.PROJECT_VARIABLE: str(self.folder), "PYTHONIOENCODING": f"{self.encoding}:strict"}
+        command = [sys.executable, "-m" if module else "-c", *map(os.fsencode, arguments)]
+        return subprocess.run(command, capture_output=True, env=settings)
 
     def printed(self, text) -> bytes:
         """A path or a name as the command has to print it: what the output cannot encode is spelled out."""
@@ -74,13 +82,14 @@ def in_order(done: subprocess.CompletedProcess, result: int) -> bytes:
     return done.stdout
 
 
-def unfinished_run(project):
+def unfinished_run(project, tool="Dummy chat"):
     """A dummy run that a command left without its traffic stored. Its traffic file was never there."""
     conn = db.connect(project.database)
     with conn:
         conn.execute(
             "INSERT INTO tool (name, type, address, tool_group, status, added_at) "
-            "VALUES ('Dummy chat', 'website', 'https://chat.example.invalid', 'target', 'active', '2026-11-29')"
+            "VALUES (?, 'website', 'https://chat.example.invalid', 'target', 'active', '2026-11-29')",
+            (tool,),
         )
         conn.execute(
             "INSERT INTO run (tool_id, started_at, adapter, adapter_version, traffic_file) "
@@ -239,3 +248,75 @@ def test_an_owner_that_the_output_cannot_encode_is_recorded_and_the_command_says
     conn = db.connect(project.database)
     assert [tuple(row) for row in conn.execute("SELECT site, owner, method FROM owner_check")] == [("example.invalid", owner, "manual")]
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "arguments, what",
+    [
+        (("record", b"shop.example.invalid", b"Dummy \xff Owner", b"a dummy source"), b"owner"),
+        (("record", b"shop.example.invalid", b"Dummy Owner", b"a dummy \xff source"), b"source"),
+        (("record", b"shop-\xff.invalid", b"Dummy Owner", b"a dummy source"), b"host name"),
+        (("withdraw", b"shop.example.invalid", b"a dummy \xff reason"), b"reason"),
+    ],
+    ids=["owner", "source", "host name", "reason"],
+)
+def test_a_name_typed_in_an_encoding_that_is_not_utf_8_is_refused_in_plain_words(tmp_path, arguments, what):
+    """The refusal was the error of Python's encoder, as the database met it: "'utf-8' codec can't encode ..."."""
+    project = Project(tmp_path, "utf-8")
+    in_order(project.run("canarychat.owners", "record", "shop.example.invalid", "Dummy Owner", "a dummy source"), 0)
+
+    said = in_order(project.run("canarychat.owners", *arguments), 1).splitlines()
+
+    assert said[-1] == b"Not recorded: the " + what + b" that was given is not text in UTF-8, so it cannot be stored; nothing was recorded"
+    assert b"codec" not in said[-1] and b"udcff" not in said[-1] and b"\xff" not in said[-1]
+    conn = db.connect(project.database)
+    assert [tuple(row) for row in conn.execute("SELECT site, owner, source FROM owner_check")] == [
+        ("example.invalid", "Dummy Owner", "a dummy source")
+    ]
+    conn.close()
+
+
+# The files that the commands read and write as text, on a system that is set to another encoding than UTF-8.
+
+# Python then reads and writes text files in plain ASCII unless the code names an encoding. These settings
+# are there on every system, with no language installed.
+ASCII_SYSTEM = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+NAME = "Soci\u00e9t\u00e9 \u2602 chat"
+
+
+@pytest.fixture
+def ascii_system(tmp_path):
+    project = Project(tmp_path, "ascii", ASCII_SYSTEM)
+    asked = project.run("import os; print(open(os.devnull, 'w').encoding)", module=False)
+    if codecs.lookup(in_order(asked, 0).decode().strip()).name != "ascii":
+        pytest.skip("on this system text files are not ASCII under these settings")
+    return project
+
+
+def test_the_report_is_written_as_utf_8_whatever_the_system_is_set_to(ascii_system):
+    """A name in the report that the encoding of the system lacks ended the command with an error, and left
+    the report file of the day empty: the file is emptied before it is written."""
+    unfinished_run(ascii_system, tool=NAME)
+
+    said = in_order(ascii_system.run("canarychat.reports"), 0)
+
+    (report,) = (ascii_system.folder / db.DATA_FOLDER / "reports").iterdir()
+    assert NAME in report.read_bytes().decode("utf-8")
+    assert ascii_system.printed(NAME) in said and said.startswith(ascii_system.printed(report.read_text(encoding="utf-8")))
+    assert said.endswith(b"Written to " + ascii_system.printed(report) + b"\n")
+
+
+def test_the_setup_file_is_read_as_utf_8_whatever_the_system_is_set_to(ascii_system):
+    """TOML is UTF-8. A reminder with an accent made the whole file "cannot be read as text" on such a system,
+    and on a system set to Latin-1 it was read as other letters than the ones in the file."""
+    setup = ascii_system.folder / db.DATA_FOLDER / "canarytokens.toml"
+    in_order(ascii_system.run("canarychat.canarytokens", "init"), 0)
+    template = setup.read_bytes().decode("utf-8")
+    assert template.count('memo = "cc-r1-control"') == 1
+    setup.write_bytes(template.replace('memo = "cc-r1-control"', 'memo = "cc-r1-caf\u00e9"').encode("utf-8"))
+
+    said = in_order(ascii_system.run("canarychat.canarytokens", "check"), 1)
+
+    assert b"cannot be read as text" not in said
+    assert ascii_system.printed("cc-r1-caf\u00e9") in said and b"Not ready: 7 thing(s) to put right." in said
+    assert stat.S_IMODE(setup.stat().st_mode) == 0o600

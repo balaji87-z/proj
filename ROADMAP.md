@@ -430,12 +430,40 @@ Tests: new file `tests/test_command_output.py`, 26 tests. Each test of a command
 Remaining limitations:
 
 - The eleven tests in a folder whose name is not text can only run on Linux: on macOS such a folder cannot be made, and they are skipped. So a run of the tests on the Mac does not show them; the run on GitHub for each push does.
-- Only what is printed is covered. The runner still stores the full path of the traffic file with every request, and SQLite refuses a text that is no UTF-8, so a run in a folder whose name is not text still fails to store its requests.
-- `owners record` with an owner or a source that is not text is still refused with the words of Python's own error (`'utf-8' codec can't encode ...`), exit code 1. Nothing is stored in that case.
+- Only what is printed was covered by this change. The runner stored the full path of the traffic file with every request, and SQLite refuses a text that is no UTF-8, so a run in a folder whose name is not text failed to store its requests. Fixed since: see the next section.
+- `owners record` with an owner or a source that is not text was refused with the words of Python's own error (`'utf-8' codec can't encode ...`), exit code 1. Nothing is stored in that case. Fixed since: see the next section.
 - A traceback from an error that no command catches still shows paths.
-- `canarytokens.py` and `reports.py` read and write their text files in the encoding of the system, without naming one. Read only, not tried.
+- `canarytokens.py` and `reports.py` read and write their text files in the encoding of the system, without naming one. Read only, not tried here. Fixed since: see the next section.
 - Not run: `runner --send-bait`, `runner --plan` with a setup that is ready, the plain check of the runner, `owners fetch`, and the message after a Ctrl-C in a run. They need websites or the network. They print through the same output, so the change applies to them, but no test shows it.
 - The printed paths still hold the name of the home folder.
+
+Three faults of the same kind that the section above left open, fixed on 2026-11-29. Each is a place where text that is not UTF-8, or a system that is not set to UTF-8, broke something other than printing. Tried with dummy records in test folders only; no website was opened and nothing was fetched.
+
+What was changed:
+
+- The traffic file in a stored request (`capture.py`). Each request is stored with a pointer to its traffic file (`raw_ref`). The pointer held the full path of the file. It now names the file as the run's `traffic_file` does: from the project folder on (`data/traffic/run-7.flows#...`) when the file is inside that folder, by its full path otherwise. So the names of the folders above the project are no longer stored with every request: a folder name that is not text does not make the database refuse the request, the name of the home folder is not in the record, and the pointer still holds after the project folder is moved. DATA-MODEL.md says so in the `raw_ref` row.
+- The owner commands (`owners.py`). `owners record` and `owners withdraw` refuse a host name, an owner, a source or a reason that is not text in UTF-8, in one line that says which of them it is (`Not recorded: the owner that was given is not text in UTF-8, so it cannot be stored; nothing was recorded`). Before, the line was the error of Python's encoder. An ownership list that holds such a name is refused as a list (`the ownership list holds a name that is not text`); before, it was taken, and the error came later, when a request was labelled with that name.
+- The text files (`canarytokens.py`, `reports.py`). The setup file is written and read as UTF-8, which is what TOML is, and the report is written and read back as UTF-8, whatever encoding the system is set to.
+
+Verified, on macOS:
+
+- Before the change, on a system set to plain ASCII or to Latin-1, with a dummy tool whose name has an accented letter and a sign outside Latin-1: `reports` ended with a traceback and exit code 1, and left the report file of the day empty, because the file is emptied before it is written. A report of the same day that was there before is lost that way. With the change the report is written whole in UTF-8, printed, and the command ends with exit code 0.
+- Before the change, on a system set to ASCII, a setup file with an accented letter in a reminder was refused whole (`it cannot be read as text`). With the change it is read, and `check` lists its entries with the reminder as it is in the file. Both were tried by hand on a system set to Latin-1 as well, with the same results after the change.
+- `owners record` with the byte FF in the owner, in the source or in the host name, and `owners withdraw` with it in the reason: exit code 1, the one line above, and the owner check that was there before is the only one in the database.
+- A request read from a traffic file inside the project folder names it from that folder on, and no part of the path above the project is in the pointer. The three ways of reading a traffic file give the same pointer for the same request; the runner matches one against the other when it records bait of another test. A file outside the project folder is named by its full path.
+- A request is stored in a project folder with an accented letter in its name, and its pointer leads back to the file.
+
+Tests: 16 new ones, in `tests/test_capture.py` (4), `tests/test_owners.py` (6) and `tests/test_command_output.py` (6). Two older tests of the capture were brought in line with the new pointer. Seven of the changed places were taken out in turn, and each time tests failed. The two in `canarytokens init` cannot fail a test: the empty setup file holds plain ASCII only. Every test of the project on macOS: 1194 passed, 18 skipped (the six Linux-only tests of the backup, the eleven of the section above and one new one), in 136 seconds.
+
+Remaining limitations:
+
+- A request stored in a project folder whose name is not text: the test for it can only run on Linux and was not run for this change. GitHub runs it with the next push. On macOS the same test runs with an accented letter in the name.
+- A whole run in such a folder was not tried: the proxy and the browser are started with paths in that folder, and whether they take them is not known. Only the storing of requests from a traffic file that is already there is covered.
+- A traffic file outside the project folder is still stored by its full path, in `raw_ref` and in `traffic_file`. If that path is not text, the database refuses it as before. The commands always save traffic inside the project folder; only code that names another folder gets there.
+- Records written before this change keep the full path. They are not rewritten: records are never changed. Nothing in the code reads the path part of an older pointer.
+- The encoding of the system was tried as plain ASCII in the tests, and as Latin-1 by hand, on macOS. The tests use settings that every system has; on a system where they do not give ASCII the two tests are skipped.
+- Not covered: the name or the operator of a tool that is not text. The commands write tool records with names from the code only.
+- A traceback from an error that no command catches still shows paths, and the paths that the commands print still hold the name of the home folder.
 
 ## Release 2: version 0.1 (websites)
 

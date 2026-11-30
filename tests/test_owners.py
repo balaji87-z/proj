@@ -83,6 +83,9 @@ def test_the_list_counts_what_it_holds():
     '{" ": {"properties": ["ads.example"]}}',
     '{"Example Ads Ltd": {"properties": []}}',
     '{"A": {"properties": ["x.example"]}, "B": {"properties": ["x.example"]}}',
+    # JSON can spell out half of a character. Such a name is no text, and the database would refuse it later.
+    '{"Example \\udcff Ltd": {"properties": ["ads.example"]}}',
+    '{"Example Ads Ltd": {"properties": ["ads-\\udcff.example"]}}',
 ])
 def test_a_file_that_is_not_an_entity_map_is_refused(text):
     with pytest.raises(OwnerListError):
@@ -282,6 +285,37 @@ def test_a_second_check_replaces_the_first_and_the_stored_requests_follow(conn):
     add_run(conn, add_tool(conn), ["b.unlisted.example"])
     label_flows(conn, None)
     assert stored(conn)[-1] == ("b.unlisted.example", "Unlisted Media Holding BV")
+
+
+# What a command line gives for the byte FF, which is no text in UTF-8: Python keeps it as half a character.
+ODD = "\udcff"
+
+
+@pytest.mark.parametrize("host, owner, source, what", [
+    ("unlisted.example", f"Unlisted {ODD} Media", "its legal notice", "owner"),
+    ("unlisted.example", "Unlisted Media BV", f"its legal {ODD} notice", "source"),
+    (f"unlisted-{ODD}.example", "Unlisted Media BV", "its legal notice", "host name"),
+])
+def test_an_owner_a_source_or_a_host_that_is_not_text_is_refused_in_plain_words(conn, host, owner, source, what):
+    """The refusal was the error of Python's encoder, as the database met it: "'utf-8' codec can't encode ..."."""
+    with pytest.raises(ValueError, match=f"the {what} that was given is not text in UTF-8") as refusal:
+        record_owner(conn, host, owner, source, LIST)
+
+    assert not isinstance(refusal.value, UnicodeError) and "codec" not in str(refusal.value) and ODD not in str(refusal.value)
+    assert conn.execute("SELECT count(*) FROM owner_check").fetchone()[0] == 0
+
+
+def test_a_reason_that_is_not_text_takes_no_owner_back(conn):
+    first = record_owner(conn, "unlisted.example", "Unlisted Media BV", "its legal notice")
+
+    with pytest.raises(ValueError, match="the reason that was given is not text in UTF-8") as refusal:
+        withdraw_owner(conn, "unlisted.example", f"a {ODD} mistake")
+    with pytest.raises(ValueError, match="the host name that was given is not text in UTF-8"):
+        withdraw_owner(conn, f"unlisted-{ODD}.example", "a mistake")
+
+    assert not isinstance(refusal.value, UnicodeError)
+    assert manual_check(conn, "unlisted.example")[:3] == (first, "unlisted.example", "Unlisted Media BV")
+    assert conn.execute("SELECT count(*) FROM owner_check").fetchone()[0] == 1
 
 
 def test_a_check_that_is_taken_back_makes_the_owner_unknown_again(conn):

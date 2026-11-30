@@ -107,8 +107,9 @@ def init(path: Path | None = None) -> Path:
     """Write the setup file with no links in it, readable by its owner only. An existing file is never replaced."""
     path = setup_path() if path is None else Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        file.write(TEMPLATE.read_text())
+    # The file is UTF-8, as TOML always is, whatever encoding the system is set to.
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+        file.write(TEMPLATE.read_text(encoding="utf-8"))
     return path
 
 
@@ -128,7 +129,7 @@ def review(path: Path | None = None, hosts: Iterable[str] | None = None) -> Revi
         # Checked before reading: a file that others can read may already have been read.
         return _unusable(f"other users of this computer can read it; make it private with: chmod 600 {path}")
     try:
-        tables = tomllib.loads(path.read_text())
+        tables = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return _unusable("it cannot be read as text")
     except tomllib.TOMLDecodeError as failure:
