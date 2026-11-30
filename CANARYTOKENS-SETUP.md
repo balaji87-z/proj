@@ -1,6 +1,6 @@
 # Canarytokens setup for release 1
 
-Last updated 2026-11-29. This is the setup for steps 1 and 2 of release 1 in [ROADMAP.md](ROADMAP.md).
+Last updated 2026-11-30. This is the setup for steps 1 and 2 of release 1 in [ROADMAP.md](ROADMAP.md).
 Status: prepared, not carried out. No link has been made, no bait has been sent and no website has been contacted. Every step below has a command, the sending included. The sending was tried only with stand-in websites on this machine.
 
 ## 1. What is set up
@@ -56,7 +56,7 @@ Type the commands in the project folder. The commands find the `data` folder of 
    2. Enter the project's email address.
    3. As the reminder, enter the `memo` of the entry, exactly as the file has it, for example `cc-r1-control`. The alert email quotes it. The memos do not name the websites, so Canarytokens does not learn which tools are tested.
    4. Create the token, copy the link it gives, and paste it between the quotes after `link =` of that entry.
-   5. Optional: if the page gives an address for managing the token, paste it after `manage =`. That page shows the history of the link, which is how the control link is shown to have stayed silent.
+   5. Optional: if the page gives an address for managing the token, paste it after `manage =`. Keep it for the control link at least: that page shows the history of the link, which is the surer of the two ways in which the control link is shown to have stayed silent (step 8).
 
    A link looks like `http://canarytokens.com/<some words>/<25 letters and digits>/<a file name>`. Keep it exactly as given.
 
@@ -146,6 +146,14 @@ Type the commands in the project folder. The commands find the `data` folder of 
 
    Afterwards, `uv run python -m canarychat.reports` shows the tests and where the links were seen going.
 
+8. Before the one-page result is written (step 5 of release 1), look whether the control link stayed silent. Do it once every website has had its message, and never by opening the link:
+
+   1. Look in the mailbox of the project, and in its spam folder, for an email with the memo `cc-r1-control`. If there is one, record it (step 6) and stop.
+   2. If you kept the management address of the control link, open that page and look at the history of the link. The management page is not the link, so opening it sets off no alarm. An access in the history with no email is a control alarm all the same, and it shows that alerts get lost: stop, and write down what the page shows and when you saw it. No command can record it without the email (section 8).
+   3. Run `uv run python -m canarychat.reports`. Under its own checks the report must say that the control bait is silent, and name no safety stop. The report knows only the alerts that were recorded, which is why it comes last and is not enough alone.
+
+   Write down the day and time of this look in UTC. The one-page result says that the control link was silent up to that moment, and nothing about the time after. If a control alarm comes later, record it (step 6) and add a dated line to the result.
+
 ## 5. What the check refuses
 
 | The check says | What to do |
@@ -227,4 +235,5 @@ A database made before the stop existed gets its records when it is first opened
 
 - Recording an alert for a website link. The alert command refuses it and says so.
 - Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand, so a control alarm that nobody records stops nothing.
+- Recording an access to the control link that only the management page shows, with no alert email (step 8).
 - A way to lift the safety stop, for example after a control link that was opened by mistake. See section 7.

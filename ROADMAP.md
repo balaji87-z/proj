@@ -30,7 +30,7 @@ The rest of PRD decision 5, the legal check for publishing, is the lawyer check 
 Stage 2: what release 1 still lacks in the code. All of it can be built and tried with made-up data on this machine.
 
 1. Record an alert for a website link. The alert command refuses it today, so an access to bait during the test could not be put on record.
-2. The one-page result (release 1, step 5), written by a command from the stored runs.
+2. The one-page result (release 1, step 5), written by a command from the stored runs. It names the moment up to which the control link was silent (the check of release 1 below).
 3. Requests that go around the proxy (WebRTC): block them in the test browser, or mark such a test in the report.
 4. A backup made by the program before bait is sent and before an older database is brought up to date.
 5. Every test passes on the Mac and on GitHub.
@@ -43,7 +43,7 @@ Stage 3: run release 1. The owner does each step by hand; no step is done by a p
 4. `owners fetch`, then `runner --plan`: nothing may block the sending.
 5. `db --backup`, then `runner --send-bait`, one website at a time, all on the same day.
 6. `reports`. For each site shown as "owner unknown", look the owner up and record it with its source: `owners record`.
-7. Write the one-page result.
+7. Look at the control link without opening it (CANARYTOKENS-SETUP.md step 8), then write the one-page result with the day and time of that look.
 
 Check: the check of release 1 below.
 
@@ -110,6 +110,8 @@ Goal: prove the method works end to end at the smallest size.
 5. Write a one-page result.
 
 Check: for each of the 5 sites, a list of the companies its page sent the message to; the self-test alarm arrived; the control link stayed silent.
+When the control link is judged: at the moment the one-page result is written, and not before every website has had its message. It counts as silent when all of these hold at that moment: no alert with the memo of the control link is in the mailbox of the project, the spam folder included; the history on the management page of the link shows no access, where that address was kept; and the private report shows the control bait as silent and no safety stop. The report alone is not enough, because it knows only the alerts that were recorded by hand. The one-page result gives the day and time of this look in UTC, and says that the control link was silent up to then. It says nothing about the time after.
+A control alarm that comes later is recorded like any other and stops the sending. The one-page result is not rewritten: it gets a dated line that says so. What it says about where the messages went rests on our own traffic and stands; no access to bait counts as evidence after that (EVIDENCE-RULES.md section 4, check 2).
 Needs from the owner: an email address where alarms are sent, a decision on where tests are sent from, and a decision on sites whose terms forbid automated use (stage 1 above). The terms of the five sites are read before that decision.
 
 State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3).
