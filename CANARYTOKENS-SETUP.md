@@ -162,6 +162,21 @@ Type the commands in the project folder. The commands find the `data` folder of 
 
    Write down the day and time of this look in UTC. The one-page result says that the control link was silent up to that moment, and nothing about the time after. If a control alarm comes later, record it (step 6) and add a dated line to the result.
 
+9. If an email with the memo of a website link arrives (`cc-r1-tool-1` to `cc-r1-tool-5`), at any time, save it as in step 5 and record it:
+
+   ```
+   chmod 600 data/alerts/tool-1.eml
+   uv run python -m canarychat.canarytokens alert data/alerts/tool-1.eml
+   ```
+
+   The command records the access to that link: when, from which address and with which program, and the email itself as the raw record. It prints the number of the record and of the bait, and which run carried the link, and never a link, an address or a reminder.
+
+   - It judges nothing. The record has no class and is not counted as a leak. `uv run python -m canarychat.reports` lists it with the checks it does not pass (EVIDENCE-RULES.md sections 2 and 4).
+   - If the link went into no message yet, the access does not point at a website: something else had the link first. That link is not given out any more. Make a new link for its entry (section 6).
+   - If the access is from before the message was sent, the command says so, for the same reason.
+   - An alert whose reminder is not the memo of the entry is recorded as well, and the command says that they differ. The token names the link.
+   - Do not send or publish anything because of such a record. Tell nobody which website it was until the checks of EVIDENCE-RULES.md section 4 are made.
+
 ## 5. What the check refuses
 
 | The check says | What to do |
@@ -185,14 +200,13 @@ Type the commands in the project folder. The commands find the `data` folder of 
 | Its link is already in the database as other bait | A link was pasted under the wrong entry, for example the control link under a website. Put each link back under its own entry |
 | The token of its link is already in the database inside another link | The link was changed after it was stored, or one token was pasted twice with other words around it. Paste the link exactly as Canarytokens gave it, or make a new one |
 
-The self-test command refuses an alert, and records nothing, in these cases:
+The self-test command refuses an alert, and records nothing, in these cases. An alert for a website link is not among them: it is recorded as step 9 says. It is refused only when the file cannot be used or is not one whole alert, or when its time has not come yet.
 
 | The command says | What it means |
 | --- | --- |
 | Other users of this computer can read the file | Run the `chmod 600` it prints |
 | Unknown alert | The token in the alert belongs to no link in the database. It is another token's alert, or `store` was not run |
 | CONTROL ALARM (this one is recorded, not refused) | The alert is for the control link. The control alarm and the safety stop are on record. Keep the email and stop: send and publish nothing (step 6, section 7) |
-| This alert is for a website link | Keep the email. Recording such an alert is not built yet |
 | The setup file does not hold this link as its self-test link | The file was changed after `store`. The alert of a replaced link cannot be checked |
 | The reminder is not the memo of the self-test entry | The alert and the file disagree about which link this is. Do not record it |
 | The alert is from before this self-test link was stored | The link was opened before step 4. Make a new self-test link and start again from step 4 |
@@ -241,7 +255,6 @@ A database made before the stop existed gets its records when it is first opened
 
 ## 8. Not built yet
 
-- Recording an alert for a website link. The alert command refuses it and says so.
 - Fetching alerts from Canarytokens. Every alert is a saved email, recorded by hand, so a control alarm that nobody records stops nothing.
 - Recording an access to the control link that only the management page shows, with no alert email (step 8).
 - A way to lift the safety stop, for example after a control link that was opened by mistake. See section 7.

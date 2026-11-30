@@ -676,12 +676,11 @@ def test_the_self_test_command_records_the_saved_email_once_and_prints_nothing_s
     assert canarytokens.main(["self-test", str(alerts / "missing.eml")]) == 1
     assert canarytokens.main(["self-test", save(alerts / "open.eml", alert_now(), mode=0o644)]) == 1
     assert canarytokens.main(["self-test", save(alerts / "unknown.eml", alert_now(index=77))]) == 1
-    assert canarytokens.main(["self-test", save(alerts / "website.eml", alert_now(index=DEEPAI))]) == 1
     assert canarytokens.main(["self-test", save(alerts / "memo.eml", alert_now(memo="cc-test-5"))]) == 1
     refused = capsys.readouterr().out
-    for reason in ("missing.eml does not exist", "chmod 600", "unknown alert", "website link", "is not the memo of the self-test entry"):
+    for reason in ("missing.eml does not exist", "chmod 600", "unknown alert", "is not the memo of the self-test entry"):
         assert reason in refused
-    assert refused.count("Not recorded: ") == 5
+    assert refused.count("Not recorded: ") == 4
 
     assert canarytokens.main(["self-test", mail]) == 0
     recorded = capsys.readouterr().out
@@ -790,7 +789,7 @@ def test_nothing_about_an_alert_for_the_control_link_keeps_it_from_stopping_the_
 
 
 def test_an_alert_that_names_no_stored_link_is_still_refused_and_stops_nothing(conn, stored):
-    for data in (alert_text(index=77), "nothing that is an alert", alert_text(index=DEEPAI)):
+    for data in (alert_text(index=77), "nothing that is an alert"):
         with pytest.raises(AlertError):
             record_alert(conn, data.encode(), stored, now=at(30))
     with pytest.raises(AlertError, match="the setup file cannot be used"):

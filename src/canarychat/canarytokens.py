@@ -6,7 +6,8 @@ into data/canarytokens.toml. This module checks that file and stores the links a
 When the person has opened the self-test link, Canarytokens sends an alert email. Saved as a file,
 that email is read here, matched to the stored self-test link by its token, and recorded as the
 self-test alarm. An alert for the control link is recorded as a control alarm, and with it the
-safety stop: from then on no bait is sent from this database. An alert for a website link is refused.
+safety stop: from then on no bait is sent from this database. An alert for a website link is recorded
+as an access to that bait, with no class: whether it says anything about the website is not judged here.
 A self-test alarm allows bait to be sent on its own day only: the same day as the sending, both in UTC
 and by the clock of this computer (same_day, self_test_blocker).
 
@@ -17,7 +18,7 @@ No output and no error quotes a link, a token or an address, so what a command p
     uv run python -m canarychat.canarytokens check    # says what is still missing or wrong in it
     uv run python -m canarychat.canarytokens store    # stores the links as bait in the database
     uv run python -m canarychat.canarytokens self-test FILE   # records the saved alert email of the self-test
-    uv run python -m canarychat.canarytokens alert FILE       # the same command: any saved alert email, also one for the control link
+    uv run python -m canarychat.canarytokens alert FILE       # the same command: any saved alert email, also one for the control link or a website link
 
 The steps for a person are in CANARYTOKENS-SETUP.md.
 """
@@ -644,16 +645,79 @@ def _record_control_alarm(conn: sqlite3.Connection, stored: sqlite3.Row, data: b
     return ControlAlarm(event_id, same is None, stop_id, stored["bait_id"], occurred_at, mail is not None)
 
 
+@dataclass(frozen=True)
+class SiteAccess:
+    """An alert for a website link, recorded as an access to that bait. It is given no class here."""
+
+    event_id: int
+    new: bool  # False: this alert was recorded before, and nothing was added
+    bait_id: int
+    occurred_at: str
+    entry: str | None  # the entry of the setup file that holds the link; None: no usable file holds it for a website
+    memo_differs: bool  # the reminder in the alert is not the memo of that entry
+    run_id: int | None  # the run whose message carried the link; None: the link went into no message
+    tool: str | None  # the tool of that run
+    sent_at: str | None  # when that message was stored, which is just before it was typed
+
+    @property
+    def before_it_was_sent(self) -> bool:
+        """The access is from before the message was stored, so the website cannot have caused it."""
+        return self.sent_at is not None and (
+            datetime.fromisoformat(self.occurred_at) < datetime.fromisoformat(self.sent_at) - ALERT_CLOCK_SLACK
+        )
+
+
+def _record_site_access(
+    conn: sqlite3.Connection, stored: sqlite3.Row, data: bytes, mail: AlertMail, entries: Iterable[Entry], now: str
+) -> SiteAccess:
+    """Record an access to a website link as an event with no class.
+
+    The token names the link, so neither the reminder nor the setup file keeps the access off the record:
+    a link whose reminder was mistyped when it was made, or whose entry was replaced since, was opened
+    all the same. An access from before the link was stored or sent is recorded too. It does not point at
+    the website, and it is what keeps that link from being given out (site_bait). Only a time that has
+    not come yet is refused: such an alert can be recorded once its time has come.
+    """
+    if datetime.fromisoformat(mail.occurred_at) > datetime.fromisoformat(now) + ALERT_CLOCK_SLACK:
+        raise AlertError(f"the alert is from {mail.occurred_at}, which has not come yet")
+    entry = next((entry for entry in entries if entry.link == stored["value"] and entry.purpose == "tool"), None)
+    memo_differs = entry is not None and mail.memo.casefold() != " ".join(entry.memo.split()).casefold()
+    same = conn.execute(
+        "SELECT id FROM canary_event WHERE bait_value_id = ? AND occurred_at = ? AND kind = 'link_open' "
+        "AND source_ip IS ? AND client IS ? ORDER BY id",
+        (stored["id"], mail.occurred_at, mail.source_ip, mail.client),
+    ).fetchone()
+    event_id = same["id"] if same else record_event(
+        conn,
+        Alert(
+            stored["value"], "link_open", mail.occurred_at, data.decode("utf-8", errors="replace"),
+            source_ip=mail.source_ip, client=mail.client, detail=f"Canarytokens alert email, reminder {mail.memo}",
+        ),
+        learned_at=now,
+    )
+    sent = conn.execute(
+        "SELECT message.run_id, message.sent_at, tool.name AS tool FROM message "
+        "JOIN run ON run.id = message.run_id JOIN tool ON tool.id = run.tool_id WHERE message.bait_id = ?",
+        (stored["bait_id"],),
+    ).fetchone()
+    return SiteAccess(
+        event_id, same is None, stored["bait_id"], mail.occurred_at, entry.name if entry else None, memo_differs,
+        *((sent["run_id"], sent["tool"], sent["sent_at"]) if sent else (None, None, None)),
+    )
+
+
 def record_alert(
     conn: sqlite3.Connection, data: bytes, entries: Iterable[Entry], now: str | None = None,
     setup_problem: str | None = None,
-) -> Recorded | ControlAlarm:
-    """Record a saved alert: the self-test alarm, or an access to the control link.
+) -> Recorded | ControlAlarm | SiteAccess:
+    """Record a saved alert: the self-test alarm, an access to the control link, or an access to a website link.
 
     An alert for the control link is always recorded, as a control alarm, and the database then holds the
     safety stop. It needs no setup file, and it is recorded even when only the token of the control link
-    can be found in it. Every other alert goes the way of record_self_test(), with all its checks;
-    setup_problem says why the setup file cannot be used for them, if it cannot.
+    can be found in it. An alert for a website link is recorded as an access to that bait
+    (_record_site_access); it needs no setup file either, but it must be read in full. Every other alert
+    goes the way of record_self_test(), with all its checks; setup_problem says why the setup file cannot
+    be used for them, if it cannot.
     """
     now = now or db.utc_now()
     try:
@@ -666,6 +730,8 @@ def record_alert(
     stored = _stored_link(conn, mail.token)
     if stored is not None and stored["purpose"] == "control":
         return _record_control_alarm(conn, stored, data, mail, now)
+    if stored is not None and stored["purpose"] == "tool":
+        return _record_site_access(conn, stored, data, mail, () if setup_problem else entries, now)
     if setup_problem:
         raise AlertError(setup_problem)
     return record_self_test(conn, data, entries, now)
@@ -719,6 +785,9 @@ def _alert_command(path: Path) -> int:
         print(f"Safety stop {done.stop_id} is on record: no bait is sent from this database again, by any command.")
         print("Keep the saved email; it is the raw record. Send and publish nothing (EVIDENCE-RULES.md section 4, check 2).")
         return 1
+    if isinstance(done, SiteAccess):
+        _print_site_access(done)
+        return 0
     if not done.new:
         print(f"Already recorded as event {done.event_id}. Nothing was added.")
     else:
@@ -734,6 +803,38 @@ def _alert_command(path: Path) -> int:
         print(f"It does not allow sending bait now: {expired}.")
         return 1
     return 0
+
+
+def _print_site_access(done: SiteAccess) -> None:
+    whose = f"the website link of {done.entry}" if done.entry else "a website link"
+    if done.new:
+        print(f"Recorded as event {done.event_id}: {whose} (bait {done.bait_id}) was opened at {done.occurred_at} (UTC).")
+    else:
+        print(f"Already recorded as event {done.event_id}: an access to {whose} (bait {done.bait_id}). Nothing was added.")
+    if done.memo_differs:
+        print(
+            "The reminder in the alert is not the memo of that entry in the setup file. "
+            "The token names the link, so the access was recorded all the same."
+        )
+    tool = " ".join((done.tool or "").split())
+    if done.run_id is None:
+        print(
+            "This link went into no message, so the access does not point at a website: it points at our own "
+            "store, or at the way the link was made. The link is not given out any more; make a new link for "
+            "its entry (CANARYTOKENS-SETUP.md section 6)."
+        )
+    elif done.before_it_was_sent:
+        print(
+            f"The link went into the message of run {done.run_id} ({tool}) only at {done.sent_at} (UTC), after "
+            "this access. So the access does not point at the website (EVIDENCE-RULES.md section 4, check 7)."
+        )
+    else:
+        print(f"The link went into the message of run {done.run_id} ({tool}) at {done.sent_at} (UTC), before this access.")
+    print(
+        "It has no class yet, and it is not counted as a leak. The report lists it with the checks it does "
+        "not pass (EVIDENCE-RULES.md sections 2 and 4)."
+    )
+    print("Keep the saved email; it is the raw record.")
 
 
 def token_of(link: str) -> str | None:
@@ -932,7 +1033,7 @@ def _command(arguments: list[str]) -> int:
             "       python -m canarychat.canarytokens check\n"
             "       python -m canarychat.canarytokens store\n"
             "       python -m canarychat.canarytokens self-test FILE   (the saved alert email of the self-test)\n"
-            "       python -m canarychat.canarytokens alert FILE       (any saved alert email; one for the control link too)"
+            "       python -m canarychat.canarytokens alert FILE       (any saved alert email; one for the control link or a website link too)"
         )
         return 2
 

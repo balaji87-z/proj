@@ -75,7 +75,7 @@ uv run python -m canarychat.canarytokens init   # writes the empty private file 
 uv run python -m canarychat.canarytokens check  # says what is missing or wrong in that file; uses no internet
 uv run python -m canarychat.canarytokens store  # stores its seven links as bait; sends nothing
 uv run python -m canarychat.canarytokens self-test FILE  # records the saved alert email of the self-test
-uv run python -m canarychat.canarytokens alert FILE  # the same for any saved alert; one for the control link is recorded as a control alarm and stops all sending of bait for good
+uv run python -m canarychat.canarytokens alert FILE  # the same for any saved alert; one for the control link is recorded as a control alarm and stops all sending of bait for good, one for a website link as an access to that bait
 uv run python -m canarychat.runner --plan  # says which website would get which stored link; contacts nothing
 uv run python -m canarychat.runner --send-bait deepai  # sends that website the message with its own link, once (or: all)
 uv run python -m canarychat.runner --recover  # stores the traffic of runs that a killed program left unfinished; contacts nothing
