@@ -1,6 +1,6 @@
 # Tech stack
 
-Last updated 2026-11-29. In use so far: Python 3.12, uv, Playwright with Chromium, mitmproxy, tldextract, SQLite and pytest. Telethon is declared in `pyproject.toml` but not used yet. The rest are proposals.
+Last updated 2026-11-29. In use so far: Python 3.12, uv, Playwright with Chromium, mitmproxy, tldextract, SQLite, pytest and GitHub Actions. Telethon is declared in `pyproject.toml` but not used yet. The rest are proposals.
 Rule for choosing: free, well known, and already used by the earlier studies where possible.
 
 | Need | Choice | Why | Other option |
@@ -19,7 +19,7 @@ Rule for choosing: free, well known, and already used by the earlier studies whe
 | Domain ownership data | The entity list of DuckDuckGo Tracker Radar, kept in `data/owners/` and not in this repository | Used by the UC Davis study to tell first party from third party; about 19,000 companies and 38,000 sites | The Disconnect list (not used yet); manual labelling |
 | Scheduling | The operating system's scheduler (launchd or cron) | Nothing extra to run | A workflow tool |
 | Leak board | Static HTML built by a script, on static hosting | No server to attack | A web application |
-| Tests | pytest | Standard | |
+| Tests | pytest, run on the Mac by hand and on Ubuntu by GitHub Actions for each push | Standard; free for a public repository, and a second system besides the Mac | |
 | Android, later | Android emulator, mitmproxy, Frida, Androguard | The set named in the IMDEA paper | Instrumented phone |
 
 ## Notes

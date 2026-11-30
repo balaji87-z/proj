@@ -53,6 +53,7 @@ It is like marking a banknote and giving it to one shopkeeper. If the note turns
 | `src/canarychat/adapters/` | The web, Telegram and extension adapters |
 | `src/canarychat/adapters/sites/` | One small file per website |
 | `tests/` | pytest tests |
+| `.github/workflows/tests.yml` | Runs every test on Ubuntu, on GitHub, for each push and pull request |
 | `data/` | The bait database and its backups, the file with the Canarytokens links, the saved alert emails, the saved traffic, the capture proxy's own certificate, the ownership list and the reports. Private, never committed |
 
 Set up and test, with [uv](https://docs.astral.sh/uv/) installed:
@@ -80,6 +81,8 @@ uv run python -m canarychat.runner --send-bait deepai  # sends that website the 
 uv run python -m canarychat.runner --recover  # stores the traffic of runs that a killed program left unfinished; contacts nothing
 uv sync --extra telegram        # adds Telethon, needed from version 0.2
 ```
+
+Every push and pull request is tested on GitHub: `.github/workflows/tests.yml` installs the project and the browser as above and runs `uv run pytest` on Ubuntu. The tests use folders of their own, dummy records and local stand-in websites; they read no secret and contact no real website.
 
 Every command works on the `data` folder of this project folder, in whatever folder it is started. Started elsewhere, for example with `uv run --project PROJECT-FOLDER python -m canarychat.reports`, it opens the same database and makes no file where it was started. Only a file that you name in a command (`FILE`) is read from the folder you are in. Where the code runs as a copy outside its project folder, the variable `CANARYCHAT_PROJECT` must hold the full path of the project folder; without it such a copy does nothing.
 
