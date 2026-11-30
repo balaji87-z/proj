@@ -161,7 +161,7 @@ A leak is not guaranteed in 30 days. The "Shares prompts" results do not depend 
 
 | Release | Contents | Check |
 | --- | --- | --- |
-| 0. Research | Read the earlier studies and their code; target list of 20 sites and 20 bots; legal questions listed; open decisions made | 5 sites confirmed before release 1; 20 sites, 20 bots and all decisions before release 2 |
+| 0. Research | Read the earlier studies and their code; target list of 20 sites and 20 bots; legal questions listed; open decisions made | 5 sites confirmed before release 1; 20 sites and the decisions that releases 1 and 2 need before release 2; 20 bots and every other decision before the release that needs it (ROADMAP.md, release 0) |
 | 1. One-day test | 5 websites, one bait link each, traffic capture, a control link and a self-test link | A report showing which companies each site's page sent the prompt to; the self-test alarm arrives |
 | 2. Version 0.1 | Bait maker, alarms, 20 websites, daily runs, private report | 7 days of unattended runs |
 | 3. Version 0.2 | Telegram bots, browser extensions | 20 bots and 10 extensions tested daily for 7 days |

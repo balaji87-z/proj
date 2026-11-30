@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated 2026-11-29. Releases match PRD.md section 12. No dates are promised.
+Last updated 2026-11-30. Releases match PRD.md section 12. No dates are promised.
 Each release ends with a check. The next release starts only when the check passes.
 
 ## Order of work from here
@@ -18,8 +18,12 @@ Stage 1: decisions that only the owner can make.
 | Whether sites whose terms forbid automated use are skipped (PRD decision 5) | Release 1 |
 | How the bait database is encrypted (PRD decision 8) | Release 2 |
 | Fake servers: Canarytokens and a Cloudflare Worker, or an own domain (PRD decision 3) | Release 2 |
+| Whether a tool that needs an account may be tested with one project account (PRD decision 9) | Release 3 |
+| Which AI model writes the messages (PRD decision 4) | Release 4 |
 | Waiting period before a tool is named: 30, 90 or 120 days (PRD decision 2) | Release 5 |
-| Name, AI model, licence, and the rule for accounts (PRD decisions 1, 4, 6 and 9) | Releases 3 to 5 |
+| The final name, and whether the code is open source (PRD decisions 1 and 6) | Release 5 |
+
+The rest of PRD decision 5, the legal check for publishing, is the lawyer check of stage 7. The checks in release 0 below ask for each decision before the release named here.
 
 Stage 2: what release 1 still lacks in the code. All of it can be built and tried with made-up data on this machine.
 
@@ -84,7 +88,11 @@ Status: partly done.
 | Decisions in PRD section 14 (nine) | Waiting for the owner |
 
 Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 27 confirmed.
-Check before release 2: 20 websites confirmed, 20 bots listed, and the nine PRD decisions made. The website part passed on 2026-11-29: 27 confirmed.
+Check before release 2: 20 websites confirmed, and the decisions made that the table of stage 1 above names for release 1 and release 2. The website part passed on 2026-11-29: 27 confirmed. The decisions wait for the owner.
+Check before release 3: 20 bots listed, the extensions listed with their store IDs (the nine that are named and 10 more), and PRD decision 9 made. Not passed: 17 bots are listed, the nine extensions have no store IDs, the 10 more are not listed, and the decision waits for the owner.
+Check before release 4: PRD decision 4 made. Check before release 5: PRD decisions 1, 2 and 6 made, and the lawyer check done. None is passed.
+
+Changed on 2026-11-30: the check before release 2 asked for 20 bots listed and all nine decisions made. Release 2 tests websites only, and the order of work above leaves the bots and five of the decisions to the releases that use them. So each is now asked for before the release that needs it, and nothing was dropped. PRD.md section 12 says the same.
 
 ## Release 1: one-day test
 
