@@ -1,6 +1,6 @@
 # Ethics and legal
 
-Last updated 2026-11-29.
+Last updated 2026-11-30.
 
 This is not legal advice. It records the rules the project sets for itself and the legal questions found so far.
 A lawyer must check sections 3 and 4 before any tool is named in public.
@@ -26,7 +26,7 @@ A lawyer must check sections 3 and 4 before any tool is named in public.
 | Creating a Telegram account for the project under the owner's real phone number | Creating accounts with false identities |
 
 Limits: at most 10 messages per tool per day, and fewer where a tool states a lower limit. A tool that blocks the test (login, CAPTCHA, payment or a bot block) is marked "Not testable" and left alone.
-Whether to also skip tools whose terms forbid automated use is an open legal question (section 4).
+Whether to also skip tools whose terms forbid automated use is an open legal question (section 4). What the terms of each website say is recorded in TARGETS.md section 8 before bait is sent to it; none has been read yet.
 Whether a browser extension that needs an account may be tested with one project account under the owner's real details is PRD open decision 9. Signing up means accepting the tool's terms by an explicit step, which makes the terms-of-service question in section 4 sharper.
 
 If other people's data is ever seen by accident (for example a tool shows another user's chat), it is not saved, and the maker is told at once.

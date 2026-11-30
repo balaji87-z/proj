@@ -23,6 +23,8 @@ Stage 1: decisions that only the owner can make.
 | Waiting period before a tool is named: 30, 90 or 120 days (PRD decision 2) | Release 5 |
 | The final name, and whether the code is open source (PRD decisions 1 and 6) | Release 5 |
 
+The decision on terms needs to know what the terms say. So the terms of use of the five websites of release 1 are read first, and what each says about automated use is recorded in TARGETS.md section 8, with the address of the terms and the day they were read. A person reads them; it is no test, and nothing is typed into a site. If the decision is to skip such sites, a site whose terms forbid automated use is taken out of the one-day test, and the next site that works without login takes its place. That site needs an adapter of its own before stage 3.
+
 The rest of PRD decision 5, the legal check for publishing, is the lawyer check of stage 7. The checks in release 0 below ask for each decision before the release named here.
 
 Stage 2: what release 1 still lacks in the code. All of it can be built and tried with made-up data on this machine.
@@ -54,7 +56,7 @@ Stage 4: release 2, in this order.
 5. The classifier: the six classes that are missing, and the result levels of EVIDENCE-RULES.md.
 6. The notification to the owner within 15 minutes of an alarm.
 7. The bait maker: the program makes the values, the daily control bait and the daily self-test.
-8. Adapters for 15 more websites, from the 27 confirmed in TARGETS.md.
+8. Adapters for 15 more websites, from the 27 confirmed in TARGETS.md. The terms of use of each are read and recorded first (TARGETS.md section 8), and the decision on terms is applied before its adapter is built.
 9. Daily runs on a schedule, with retry and a breakage report; restore of a backup.
 
 Check: the check of release 2 below.
@@ -85,10 +87,12 @@ Status: partly done.
 | Candidate extensions | 9 named; store IDs and 10 more needed |
 | Check each website in a browser: does chat work without login? | Done 2026-11-29 (automated browser; results in TARGETS.md section 2) |
 | Legal questions listed | Done; lawyer check not done |
+| Read the terms of use of the five websites of release 1: what does each say about automated use? | Not done (TARGETS.md section 8) |
 | Check each candidate extension: does its own chat work without an account? | Not done |
 | Decisions in PRD section 14 (nine) | Waiting for the owner |
 
 Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 27 confirmed.
+Check before bait is sent in release 1 (stage 3): the terms of use of the five websites are read and recorded, and the decision on terms is made and applied. Not passed.
 Check before release 2: 20 websites confirmed, and the decisions made that the table of stage 1 above names for release 1 and release 2. The website part passed on 2026-11-29: 27 confirmed. The decisions wait for the owner.
 Check before release 3: 20 bots listed, the extensions listed with their store IDs (the nine that are named and 10 more), and PRD decision 9 made. Not passed: 17 bots are listed, the nine extensions have no store IDs, the 10 more are not listed, and the decision waits for the owner.
 Check before release 4: PRD decision 4 made. Check before release 5: PRD decisions 1, 2 and 6 made, and the lawyer check done. None is passed.
@@ -106,7 +110,7 @@ Goal: prove the method works end to end at the smallest size.
 5. Write a one-page result.
 
 Check: for each of the 5 sites, a list of the companies its page sent the message to; the self-test alarm arrived; the control link stayed silent.
-Needs from the owner: an email address where alarms are sent.
+Needs from the owner: an email address where alarms are sent, a decision on where tests are sent from, and a decision on sites whose terms forbid automated use (stage 1 above). The terms of the five sites are read before that decision.
 
 State on 2026-11-29: not done. No Canarytokens link has been made (steps 1 and 2), and no bait has been sent (step 3).
 

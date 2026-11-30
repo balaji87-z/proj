@@ -1,6 +1,6 @@
 # Target list
 
-Last updated 2026-11-29.
+Last updated 2026-11-30.
 
 Being on this list says nothing bad about a tool. These are candidates to test, chosen because many people use them or because nobody has tested them.
 
@@ -167,3 +167,21 @@ Not listed yet. This is the last release.
 ## 7. Record kept for every target
 
 Name, type, address, who runs it (if known), user count and its source, date added, whether login is needed, group (target, comparison or control), test status, and the reason if it is dropped. These are the fields of the tool record in DATA-MODEL.md.
+
+## 8. Terms of use
+
+Many sites forbid automated use in their terms. Whether the project skips such sites is an open decision (PRD.md decision 5; ETHICS-AND-LEGAL.md section 4). To make it, and to apply it, what each site's terms say is recorded here before bait is sent to the site.
+
+How it is recorded: a person opens the site's terms of use in a browser and reads them. Nothing is typed into the site and no test is run. Recorded are the address of the terms, what they say about automated use (robots, scripts, scraping, automated access), in the terms' own words where they are short, and the day they were read. "Nothing found" is recorded as such: it means the terms that were read do not mention it, not that the site allows it. Terms change, so a record older than the test is read again.
+
+The five websites of the one-day test (section 6):
+
+| # | Site | Address of the terms | What they say about automated use | Read on |
+| --- | --- | --- | --- | --- |
+| 1 | deepai.org/chat | | Not read yet | |
+| 2 | toolbaz.com/writer/chat-gpt-alternative | | Not read yet | |
+| 4 | aichatting.net | | Not read yet | |
+| 6 | chatai.org | | Not read yet | |
+| 18 | iask.ai | | Not read yet | |
+
+The other websites of version 0.1 get a line here before their adapter is built (ROADMAP.md, stage 4).
