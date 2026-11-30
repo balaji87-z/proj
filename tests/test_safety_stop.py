@@ -188,7 +188,13 @@ def test_after_other_bait_in_a_runs_traffic_no_bait_is_sent_again_also_when_the_
         ("isolation_fault", 2, toolbaz, 1, None),
     ]
     first_requests = [flows[stop["capture_flow_id"]] for stop in found]
-    assert [(flow["run_id"], flow["host"], flow["path"].split("=")[0]) for flow in first_requests] == [(2, "127.0.0.1", "/pixel?x"), (2, "127.0.0.1", "/pixel2?y")]
+    # The page asks for the two addresses with the control link at once, and either can reach the proxy first.
+    # The one on record is the one that was stored first.
+    with_control = sorted(number for number, flow in flows.items() if flow["path"].startswith("/pixel?"))
+    assert sorted(flows[number]["path"].split("=")[0] for number in with_control) == ["/pixel?again", "/pixel?x"]
+    assert found[0]["capture_flow_id"] == with_control[0]
+    assert [(flow["run_id"], flow["host"]) for flow in first_requests] == [(2, "127.0.0.1"), (2, "127.0.0.1")]
+    assert first_requests[1]["path"].split("=")[0] == "/pixel2?y"
     assert found[0]["detail"] == f"bait {control} was in 2 request(s) of run 2, to: 127.0.0.1; found as: plain"
     assert found[1]["detail"] == f"bait {toolbaz} was in 1 request(s) of run 2, to: 127.0.0.1; found as: base64"
     assert all(db.UTC_TEXT.fullmatch(stop["recorded_at"]) for stop in found)
