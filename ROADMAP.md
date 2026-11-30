@@ -47,7 +47,7 @@ Stage 3: run release 1. The owner does each step by hand; no step is done by a p
 
 Check: the check of release 1 below.
 
-Stage 4: release 2, in this order.
+Stage 4: release 2, in this order. The owner first: a free Cloudflare account for the fake login page, if PRD decision 3 keeps the Worker. Item 3 cannot be finished without it.
 
 1. Encrypt the bait database in the way the owner decided (PRD decision 8): an encrypted disk volume, or encryption inside the database file. It comes first, because it changes how every command opens the database (the one place in `db.py`), and with it the check of the database, the backup and the update of an older database. A backup is encrypted like the database (EVIDENCE-RULES.md section 4, check 4). The decision also says what holds for the other private files that hold bait: the saved traffic, the file with the links and the saved alert emails.
 2. Decide how a record changes after it is written (fields that are filled once, or a new record for each later fact), then build the daily hash of the records (DATA-MODEL.md rule 9).
@@ -61,7 +61,15 @@ Stage 4: release 2, in this order.
 
 Check: the check of release 2 below.
 
-Stage 5: release 3. The owner first: a separate Telegram account on a second number, and 3 more bots and 10 more extensions with their store IDs for TARGETS.md. Then the Telegram adapter with link previews off, our own control bot and 20 bots; then the extension adapter and 10 extensions. Check: the check of release 3 below.
+Stage 5: release 3, in this order.
+
+1. The owner: a separate Telegram account for the project, on a second phone number that belongs to the owner, and PRD decision 9.
+2. Read Telegram's API terms in full (https://core.telegram.org/api/terms), and record in ETHICS-AND-LEGAL.md section 4 what they say about messaging bots from a user account. No bot is messaged before that.
+3. Fill TARGETS.md: 3 more bots, and for each of the 20 who runs it and whether it answers without payment; the store IDs and user counts of the nine extensions, and 10 more extensions; and for each extension whether its own chat works without an account (release 0, not done).
+4. The Telegram adapter with link previews off, our own control bot and 20 bots.
+5. The extension adapter and 10 extensions.
+
+Check: the check of release 3 below.
 
 Stage 6: release 4. A local AI model writes the messages, then the incident summaries from structured data only. Check: the check of release 4 below.
 
@@ -89,12 +97,14 @@ Status: partly done.
 | Legal questions listed | Done; lawyer check not done |
 | Read the terms of use of the five websites of release 1: what does each say about automated use? | Not done (TARGETS.md section 8) |
 | Check each candidate extension: does its own chat work without an account? | Not done |
+| Check each candidate bot: who runs it, and does it answer without payment? | Not done |
+| Read Telegram's API terms in full | Not done (ETHICS-AND-LEGAL.md section 4) |
 | Decisions in PRD section 14 (nine) | Waiting for the owner |
 
 Check before release 1: 5 websites confirmed to work without login. Passed on 2026-11-29: 27 confirmed.
 Check before bait is sent in release 1 (stage 3): the terms of use of the five websites are read and recorded, and the decision on terms is made and applied. Not passed.
 Check before release 2: 20 websites confirmed, and the decisions made that the table of stage 1 above names for release 1 and release 2. The website part passed on 2026-11-29: 27 confirmed. The decisions wait for the owner.
-Check before release 3: 20 bots listed, the extensions listed with their store IDs (the nine that are named and 10 more), and PRD decision 9 made. Not passed: 17 bots are listed, the nine extensions have no store IDs, the 10 more are not listed, and the decision waits for the owner.
+Check before release 3: 20 bots listed and checked for whether they answer without payment; the extensions listed with their store IDs (the nine that are named and 10 more) and checked for whether their own chat works without an account; Telegram's API terms read in full; and PRD decision 9 made. Not passed: 17 bots are listed and none is checked, the nine extensions have no store IDs and are not checked, the 10 more are not listed, the terms are not read in full, and the decision waits for the owner.
 Check before release 4: PRD decision 4 made. Check before release 5: PRD decisions 1, 2 and 6 made, and the lawyer check done. None is passed.
 
 Changed on 2026-11-30: the check before release 2 asked for 20 bots listed and all nine decisions made. Release 2 tests websites only, and the order of work above leaves the bots and five of the decisions to the releases that use them. So each is now asked for before the release that needs it, and nothing was dropped. PRD.md section 12 says the same.
@@ -595,7 +605,7 @@ Decided on 2026-11-29, the stricter rule: traffic counts as evidence that a mess
 5. 10 extensions.
 
 Check: 20 bots and 10 extensions tested daily for 7 days.
-Needs from the owner: a separate Telegram account for the project, on a second phone number that belongs to the owner.
+Needs from the owner: a separate Telegram account for the project, on a second phone number that belongs to the owner, and PRD decision 9.
 
 ## Release 4: version 0.3 (AI parts)
 
