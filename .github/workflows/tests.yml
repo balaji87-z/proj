@@ -1,0 +1,48 @@
+# Runs every test of the project on Linux, for every push and pull request.
+# The tests use folders of their own, dummy records and local stand-in websites only. Nothing here reads a secret.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests on Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install the project as uv.lock says
+        run: uv sync --locked
+
+      - name: Install the browser the tests start
+        run: uv run playwright install --with-deps chromium
+
+      - name: Say what the tests run on
+        run: |
+          uname -srm
+          . /etc/os-release && echo "$PRETTY_NAME"
+          ldd --version | head -1
+          id
+          umask
+          echo "file system of the test folders: $(stat -f -c %T "${TMPDIR:-/tmp}")"
+          echo "fs.protected_hardlinks = $(cat /proc/sys/fs/protected_hardlinks)"
+          uv run python -c "import sqlite3, sys; print('Python', sys.version.split()[0], '| SQLite', sqlite3.sqlite_version)"
+
+      - name: Run the tests
+        run: uv run pytest -rs
